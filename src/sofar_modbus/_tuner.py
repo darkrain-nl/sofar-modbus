@@ -14,6 +14,8 @@ from modbus_connection import (
 from .tuning import LinkTuning, TimedUnit
 
 if TYPE_CHECKING:
+    from collections.abc import Set
+
     from modbus_connection.model import UpdateReport
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +67,11 @@ class LinkTuner:
     def tuning(self) -> LinkTuning:
         """What is being asked of the link as things stand."""
         return LinkTuning(spacing=self._spacing, connect_delay=self._delay)
+
+    @property
+    def answered(self) -> Set[str]:
+        """Components that have answered a poll at least once."""
+        return self._answered
 
     def observe(self, report: UpdateReport) -> None:
         """Take one poll's outcome in, between polls and nowhere else."""
