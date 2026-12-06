@@ -212,7 +212,7 @@ _SERIAL_PREFIXES: tuple[tuple[str, InverterType, str | None], ...] = (
     ("SC1", PV | X3, None),
     ("SD1", PV | X3, None),
     ("SF4", PV | X3, None),
-    ("SH1", HYBRID | X3 | GEN | BAT_BTS, "HYD5...8KTL-3P"),
+    ("SH1", HYBRID | X3 | GEN | BAT_BTS, "HYD5...20KTL-3P"),
     ("SL1", PV | X3, None),
     ("SJ2", PV | X3, None),
     ("SS1", PV | X3 | GEN, None),
