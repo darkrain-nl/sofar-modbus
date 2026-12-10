@@ -192,8 +192,9 @@ class BatteryPack(SofarComponent):
         # Some towers reject the write yet already serve the wanted pack.
         if await self._async_serves():
             return
-        await self._unit.write_register(
-            _BMS_INQUIRE_REGISTER, self.group_nr << 8 | self.pack_nr
+        # Sofar documents FC 0x10 as its only write function code.
+        await self._unit.write_registers(
+            _BMS_INQUIRE_REGISTER, [self.group_nr << 8 | self.pack_nr]
         )
         if await self._async_serves():
             return

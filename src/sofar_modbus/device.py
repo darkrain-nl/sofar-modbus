@@ -960,9 +960,13 @@ class SofarInverter(Device):
         except ModbusError as err:
             return UpdateReport(failed={BATTERY_PACKS: err})
         failure = ModbusError("no battery pack answered")
+        stalled = False
         for pack in self._sweep_order():
             if not online >> pack.group_nr & 1:
                 self._note_pack(pack, "its group is offline")
+                continue
+            if stalled:
+                self._note_pack(pack, "an earlier pack went unanswered")
                 continue
             try:
                 await self._async_read_pack(pack)
@@ -970,6 +974,8 @@ class SofarInverter(Device):
                 raise
             except ModbusError as err:
                 failure = err
+                # A silent tower ignores the later packs' selection writes.
+                stalled = isinstance(err, _SILENCES)
         if not any(pack.answered for pack in self._battery_packs.values()):
             return UpdateReport(failed={BATTERY_PACKS: failure})
         for pack in self._battery_packs.values():

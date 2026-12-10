@@ -791,7 +791,9 @@ async def test_battery_pack_is_selected_then_read(
     writes: list[WriteEvent] = []
     mock_modbus_unit.on_write(writes.append)
     pack = await hybrid.async_read_pack(pack_nr=1, group_nr=2)
-    assert [(e.address, e.values) for e in writes] == [(0x9020, [(2 << 8) | 1])]
+    assert [(e.address, e.function_code, e.values) for e in writes] == [
+        (0x9020, 0x10, [(2 << 8) | 1])
+    ]
     assert pack.pack_model == "BTS5K"
     assert pack.packs_per_group == 1
     assert pack.parallel_group_count == 3
