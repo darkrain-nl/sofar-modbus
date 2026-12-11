@@ -195,6 +195,7 @@ SETTING_COMPONENTS: Final[tuple[str, ...]] = (
 
 # Kept in step with the plugin's async_determineInverterType; ordered
 # longest-prefix-first so the first match is the most specific one.
+# Core names new devices after these models, so never rename one.
 _SERIAL_PREFIXES: tuple[tuple[str, InverterType, str | None], ...] = (
     ("SP1ES120N6", HYBRID | X3, "HYD20KTL-3P"),
     ("SQ1ES1", PV | X3 | GEN | MPPT10, "100kW KTLX-G4"),
@@ -212,7 +213,7 @@ _SERIAL_PREFIXES: tuple[tuple[str, InverterType, str | None], ...] = (
     ("SC1", PV | X3, None),
     ("SD1", PV | X3, None),
     ("SF4", PV | X3, None),
-    ("SH1", HYBRID | X3 | GEN | BAT_BTS, "HYD5...20KTL-3P"),
+    ("SH1", HYBRID | X3 | GEN | BAT_BTS, "HYD5...8KTL-3P"),
     ("SL1", PV | X3, None),
     ("SJ2", PV | X3, None),
     ("SS1", PV | X3 | GEN, None),
