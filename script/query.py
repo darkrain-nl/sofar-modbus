@@ -265,15 +265,19 @@ async def main() -> int:
     parser.add_argument(
         "--debug",
         action="store_true",
-        help="print the library's log, which says why each verdict was reached",
+        help="print the library's log, which says why each verdict was reached, "
+        "and every Modbus frame, each with milliseconds since start",
     )
     args = parser.parse_args()
     if args.legacy and (args.pm or args.raw or args.packs):
         parser.error("--legacy reads raw blocks only; drop --pm, --raw and --packs")
     if args.debug:
-        library_log = logging.getLogger("sofar_modbus")
-        library_log.setLevel(logging.DEBUG)
-        library_log.addHandler(logging.StreamHandler())
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(relativeCreated)7.0f %(message)s"))
+        for name in ("sofar_modbus", "tmodbus.raw_traffic"):
+            log = logging.getLogger(name)
+            log.setLevel(logging.DEBUG)
+            log.addHandler(handler)
 
     try:
         connection = await connect_from_args(args)
