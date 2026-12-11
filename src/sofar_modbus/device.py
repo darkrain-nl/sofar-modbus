@@ -130,6 +130,8 @@ _FAULT_LOG_ATTEMPTS = 3
 _ONLINE_GROUPS_REGISTER = 0x9022  # bit n set: group n answers the BMS
 # A gateway reports a silent device as a target failure.
 _SILENCES = (ModbusTimeoutError, GatewayTargetError)
+# Timeouts in a row, from components that answered before, end a poll.
+_SILENT_RUN = 2
 # The inquiry word addresses groups and packs in four bits each.
 _ADDRESSABLE = 16
 
@@ -210,7 +212,7 @@ _SERIAL_PREFIXES: tuple[tuple[str, InverterType, str | None], ...] = (
     ("SC1", PV | X3, None),
     ("SD1", PV | X3, None),
     ("SF4", PV | X3, None),
-    ("SH1", HYBRID | X3 | GEN | BAT_BTS, "HYD5...8KTL-3P"),
+    ("SH1", HYBRID | X3 | GEN | BAT_BTS, "HYD5...20KTL-3P"),
     ("SL1", PV | X3, None),
     ("SJ2", PV | X3, None),
     ("SS1", PV | X3 | GEN, None),
@@ -832,11 +834,12 @@ class SofarInverter(Device):
                 *(self._settings if settings else ()),
             ]
             with _silent_on_open_link(self._link, keep_gateway_error=False):
-                await self._async_read(names, report)
+                await self._async_read(names, report, give_up=True)
             first = dict(report.failed)
             if report.failed and report.updated:
                 report.failed.clear()
-                await self._async_read(first, report)
+                # The failures sit side by side here, so a run proves nothing.
+                await self._async_read(first, report, give_up=False)
             if self._identity_pending and report.updated:
                 await self._async_try_identity(1)
         except ModbusError:
@@ -863,11 +866,11 @@ class SofarInverter(Device):
                 self._components[name].notify()
         return report
 
-    async def _async_read(self, names: Iterable[str], report: UpdateReport) -> None:
-        """Read each named component into ``report``, notifying none.
-
-        Raises like ``async_poll``: a dead link, or a timeout first up.
-        """
+    async def _async_read(
+        self, names: Iterable[str], report: UpdateReport, *, give_up: bool
+    ) -> None:
+        """Read ``names`` into ``report``, raising if the link goes silent."""
+        silent = 0
         for name in names:
             try:
                 await self._components[name].async_update(notify=False)
@@ -876,11 +879,18 @@ class SofarInverter(Device):
             except ModbusTimeoutError as err:
                 if not report.updated and not report.failed:
                     raise
+                # A model's absent block times out on every poll.
+                if give_up and name in self._tuner.answered:
+                    silent += 1
+                    if silent == _SILENT_RUN:
+                        raise
                 report.failed[name] = err
             except ModbusError as err:
                 report.failed[name] = err
+                silent = 0
             else:
                 report.updated.add(name)
+                silent = 0
 
     async def async_read_raw(
         self, names: Iterable[str] | None = None, *, redact_serial: bool = False
