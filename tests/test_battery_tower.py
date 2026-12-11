@@ -470,6 +470,31 @@ async def test_details_lagging_behind_the_header_are_waited_for(
     assert [p.pack_cycles for p in device.battery_packs.values()] == [64, 77, 78]
 
 
+async def test_a_header_that_flicks_back_is_waited_out(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group 1's header names it, then group 0 again for one block read."""
+    flicks = 1
+    read = tower_unit.read_holding_registers
+
+    async def read_holding_registers(address: int, count: int) -> list[int]:
+        nonlocal flicks
+        values = await read(address, count)
+        if address == 0x9044 and count > 1 and values[0] == 0x0100 and flicks:
+            flicks -= 1
+            return [0x0000, *values[1:]]
+        return values
+
+    monkeypatch.setattr(tower_unit, "read_holding_registers", read_holding_registers)
+
+    await tower.async_update_packs()
+
+    assert _answered(tower) == {(0, 0): True, (1, 0): True, (2, 0): True}
+    assert tower.battery_packs[1, 0].pack_serial_number == "2004400VE1"
+
+
 async def test_details_that_never_catch_up_fail_the_pack_alone(
     mock_modbus_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1023,29 +1023,29 @@ class SofarInverter(Device):
     async def _async_read_pack(self, pack: BatteryPack) -> None:
         """Select ``pack`` and read it, flagging whether the tower served it."""
         pack.answered = False
+        place = (pack.group_nr, pack.pack_nr)
         try:
-            await pack.async_select()
+            if (served := await pack.async_select()) != place:
+                # async_read_pack's caller learns from pack_id what it serves.
+                await pack.async_update(notify=False)
+                self._note_pack(
+                    pack, f"the tower serves pack {served[1]} of group {served[0]}"
+                )
+                return
             if not await pack.async_read_details(self._pack_serials):
                 # A pack swapped for another must not stay unread.
-                self._pack_serials.pop((pack.group_nr, pack.pack_nr), None)
-                self._note_pack(pack, "the tower still shows another pack's details")
+                self._pack_serials.pop(place, None)
+                self._note_pack(pack, "the tower still shows another pack")
                 return
         except ModbusConnectionError:
             raise  # a dead link says nothing about the pack
         except ModbusError as err:
             self._note_pack(pack, repr(err))
             raise
-        served = pack.served_place
-        assert served is not None  # pack_id declares no nan
-        if served != (pack.group_nr, pack.pack_nr):
-            self._note_pack(
-                pack, f"the tower serves pack {served[1]} of group {served[0]}"
-            )
-            return
         pack.answered = True
-        self._served_place = served
+        self._served_place = place
         if pack.pack_serial_number:
-            self._pack_serials[served] = pack.pack_serial_number
+            self._pack_serials[place] = pack.pack_serial_number
         self._note_pack(pack, None)
 
     def _note_pack(self, pack: BatteryPack, silence: str | None) -> None:
