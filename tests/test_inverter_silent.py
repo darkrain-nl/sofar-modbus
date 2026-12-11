@@ -20,10 +20,14 @@ from sofar_modbus import (
     UpdateReport,
 )
 
-from .conftest import HOLDING, HYBRID_SERIAL, drop_link_on_read
+from .conftest import HOLDING, HYBRID_SERIAL, drop_link_on_read, fail_then
 
 STATE_REGISTER = 0x0404
 GRID_REGISTER = 0x0484
+OFFGRID_REGISTER = 0x0504
+OFFGRID_THREE_PHASE_REGISTER = 0x050A
+ENERGY_REGISTER = 0x0684
+METER_ENERGY_REGISTER = 0x0688
 RATING_REGISTER = 0x06ED
 SERIAL_REGISTER = 0x0445
 RTC_SYNC_REGISTER = 0x100A
@@ -161,6 +165,75 @@ async def test_a_timeout_after_an_answer_stays_a_plain_timeout(
     report = await hybrid.async_update_readings()
 
     assert type(report.failed["grid"]) is ModbusTimeoutError
+
+
+async def test_a_link_that_hangs_mid_poll_is_silence(
+    hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
+) -> None:
+    """Two known components in a row time out, so the rest is not read."""
+    await hybrid.async_update()
+    mock_modbus_unit.fail_read(GRID_REGISTER, ModbusTimeoutError("stick hung"))
+    mock_modbus_unit.fail_read(OFFGRID_REGISTER, ModbusTimeoutError("stick hung"))
+    mock_modbus_unit.read_events.clear()
+
+    with pytest.raises(InverterSilentError, match="stick hung"):
+        await hybrid.async_update_readings()
+
+    assert [event.address for event in mock_modbus_unit.read_events] == [
+        STATE_REGISTER,
+        0x0434,
+        GRID_REGISTER,
+        OFFGRID_REGISTER,
+    ]
+    assert hybrid.connected
+
+
+async def test_blocks_that_never_answered_may_time_out_in_a_row(
+    hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
+) -> None:
+    """A model's absent blocks time out on every poll, which is no hang."""
+    mock_modbus_unit.fail_read(ENERGY_REGISTER, ModbusTimeoutError("absent"))
+    mock_modbus_unit.fail_read(METER_ENERGY_REGISTER, ModbusTimeoutError("absent"))
+    await hybrid.async_update_readings()
+
+    report = await hybrid.async_update_readings()
+
+    assert set(report.failed) == {"energy", "meter_energy"}
+
+
+async def test_an_answer_breaks_a_run_of_timeouts(
+    hybrid: SofarInverter,
+    mock_modbus_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await hybrid.async_update()
+    mock_modbus_unit.fail_read(GRID_REGISTER, ModbusTimeoutError("slow grid"))
+    fail_then(
+        monkeypatch,
+        mock_modbus_unit,
+        OFFGRID_THREE_PHASE_REGISTER,
+        ModbusTimeoutError("slow once"),
+        None,
+    )
+
+    report = await hybrid.async_update_readings()
+
+    assert set(report.failed) == {"grid"}
+
+
+async def test_a_retry_does_not_take_its_failures_for_a_run(
+    hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
+) -> None:
+    """Failures apart in the poll sit side by side in its retry."""
+    await hybrid.async_update()
+    mock_modbus_unit.fail_read(GRID_REGISTER, ModbusTimeoutError("slow grid"))
+    mock_modbus_unit.fail_read(
+        OFFGRID_THREE_PHASE_REGISTER, ModbusTimeoutError("slow offgrid")
+    )
+
+    report = await hybrid.async_update_readings()
+
+    assert set(report.failed) == {"grid", "offgrid_three_phase"}
 
 
 async def test_detection_on_an_open_link_raises_silence(

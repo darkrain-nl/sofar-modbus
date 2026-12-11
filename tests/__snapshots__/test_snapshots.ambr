@@ -800,7 +800,7 @@
       'holding 0x042C +6',
       'holding 0x0445 +14',
     ]),
-    'model': 'HYD5...8KTL-3P',
+    'model': 'HYD5...20KTL-3P',
     'pack cells': dict({
     }),
     'pack reads': list([
