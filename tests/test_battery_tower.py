@@ -96,29 +96,28 @@ def switch_on_selection(
 
 
 def lag_details_behind_selection(
-    monkeypatch: pytest.MonkeyPatch, unit: MockModbusUnit, stale_reads: int
+    monkeypatch: pytest.MonkeyPatch,
+    unit: MockModbusUnit,
+    stale_reads: dict[int, int],
 ) -> None:
-    """Switch the header at once but the details only after some reads."""
-    pending: dict[int, int | list[int]] = {}
-    left = 0
+    """Switch the header at once, each pack's details in turn, later."""
+    landings: list[tuple[int, dict[int, int | list[int]]]] = []
+    reads = 0
     read = unit.read_holding_registers
 
     def on_write(event: WriteEvent) -> None:
-        nonlocal left
         if event.address != 0x9020 or event.values[0] not in PACK_HOLDING:
             return
-        serves = dict(PACK_HOLDING[event.values[0]])
-        unit.holding[0x9044] = serves.pop(0x9044)
-        pending.update(serves)
-        left = stale_reads
+        details = dict(PACK_HOLDING[event.values[0]])
+        unit.holding[0x9044] = details.pop(0x9044)
+        landings.append((reads + stale_reads[event.values[0]], details))
 
     async def read_holding_registers(address: int, count: int) -> list[int]:
-        nonlocal left
-        if pending and address <= 0x9048 < address + count:
-            if left == 0:
-                unit.holding.update(pending)
-                pending.clear()
-            left -= 1
+        nonlocal reads
+        if address <= 0x9048 < address + count:
+            reads += 1
+            while landings and landings[0][0] < reads:
+                unit.holding.update(landings.pop(0)[1])
         return await read(address, count)
 
     unit.on_write(on_write)
@@ -454,7 +453,9 @@ async def test_details_lagging_behind_the_header_are_waited_for(
     mock_modbus_unit.holding.update(HOLDING)
     mock_modbus_unit.holding.update(TOWER_HOLDING)
     mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
-    lag_details_behind_selection(monkeypatch, mock_modbus_unit, stale_reads)
+    lag_details_behind_selection(
+        monkeypatch, mock_modbus_unit, dict.fromkeys(PACK_HOLDING, stale_reads)
+    )
     device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
 
     report = await device.async_update_packs()
@@ -475,13 +476,51 @@ async def test_details_that_never_catch_up_fail_the_pack_alone(
     mock_modbus_unit.holding.update(HOLDING)
     mock_modbus_unit.holding.update(TOWER_HOLDING)
     mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
-    lag_details_behind_selection(monkeypatch, mock_modbus_unit, 1000)
+    lag_details_behind_selection(
+        monkeypatch, mock_modbus_unit, dict.fromkeys(PACK_HOLDING, 1000)
+    )
     device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
 
     report = await device.async_update_packs()
 
     assert report.updated == {BATTERY_PACKS}
     assert _answered(device) == {(0, 0): True, (1, 0): False, (2, 0): False}
+
+
+async def test_a_known_pack_ignores_the_details_of_a_slower_one(
+    mock_modbus_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pack 0's details land while pack 1 is read, and are not its own."""
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update(TOWER_HOLDING)
+    mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
+    stale_reads = dict.fromkeys(PACK_HOLDING, 0)
+    lag_details_behind_selection(monkeypatch, mock_modbus_unit, stale_reads)
+    device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
+    await device.async_update_packs()
+    stale_reads.update({0x0000: 12, 0x0100: 2})
+
+    await device.async_update_packs()
+
+    assert _answered(device) == {(0, 0): False, (1, 0): True, (2, 0): True}
+    assert device.battery_packs[1, 0].pack_serial_number == "2004400VE1"
+
+
+async def test_a_swapped_pack_answers_after_one_missed_sweep(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await tower.async_update_packs()
+    monkeypatch.setitem(PACK_HOLDING[0x0200], 0x9048, ascii_words("2004400VE9", 9))
+    tower_unit.holding[0x9048] = ascii_words("2004400VE9", 9)
+
+    await tower.async_update_packs()
+    assert _answered(tower)[2, 0] is False
+
+    await tower.async_update_packs()
+    assert _answered(tower)[2, 0] is True
+    assert tower.battery_packs[2, 0].pack_serial_number == "2004400VE9"
 
 
 async def test_a_pack_whose_read_fails_fails_alone(

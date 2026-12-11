@@ -411,7 +411,8 @@ class SofarInverter(Device):
         self._packs_answering: dict[tuple[int, int], bool] = {}
         # The pack the tower last served, so a sweep can skip a write.
         self._served_place: tuple[int, int] | None = None
-        self._served_serial: str | None = None
+        # Each pack's serial, as the details block last showed it.
+        self._pack_serials: dict[tuple[int, int], str] = {}
         # Every pack shares the one selection register.
         self._pack_lock = asyncio.Lock()
         self._has_fault_log = has_fault_log
@@ -1023,11 +1024,11 @@ class SofarInverter(Device):
         pack.answered = False
         try:
             await pack.async_select()
-            fresh = await pack.async_read_details(
-                None
-                if self._served_place == (pack.group_nr, pack.pack_nr)
-                else self._served_serial
-            )
+            if not await pack.async_read_details(self._pack_serials):
+                # A pack swapped for another must not stay unread.
+                self._pack_serials.pop((pack.group_nr, pack.pack_nr), None)
+                self._note_pack(pack, "the tower still shows another pack's details")
+                return
         except ModbusConnectionError:
             raise  # a dead link says nothing about the pack
         except ModbusError as err:
@@ -1039,13 +1040,12 @@ class SofarInverter(Device):
             self._note_pack(
                 pack, f"the tower serves pack {served[1]} of group {served[0]}"
             )
-        elif not fresh:
-            self._note_pack(pack, "the tower still shows another pack's details")
-        else:
-            pack.answered = True
-            self._served_place = served
-            self._served_serial = pack.pack_serial_number
-            self._note_pack(pack, None)
+            return
+        pack.answered = True
+        self._served_place = served
+        if pack.pack_serial_number:
+            self._pack_serials[served] = pack.pack_serial_number
+        self._note_pack(pack, None)
 
     def _note_pack(self, pack: BatteryPack, silence: str | None) -> None:
         """Log a pack starting or stopping to answer."""

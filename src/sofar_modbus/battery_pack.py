@@ -12,6 +12,8 @@ from .model import SofarComponent
 from .variants import BAT_BTS
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from modbus_connection import ModbusUnit
 
 _BMS_INQUIRE_REGISTER = 0x9020  # selects which pack 0x9044+ reports
@@ -203,19 +205,25 @@ class BatteryPack(SofarComponent):
             if await self._async_serves():
                 return
 
-    async def async_read_details(self, stale_serial: str | None) -> bool:
+    async def async_read_details(self, serials: Mapping[tuple[int, int], str]) -> bool:
         """Read the block, waiting while its details trail the header."""
         await self.async_update(notify=False)
         for _ in range(_SETTLE_STEPS):
-            if (
-                not stale_serial
-                or self.served_place != (self.group_nr, self.pack_nr)
-                or self.pack_serial_number != stale_serial
-            ):
+            if not self._trails(serials):
                 return True
             await sleep(_SETTLE_STEP)
             await self.async_update(notify=False)
-        return self.pack_serial_number != stale_serial
+        return not self._trails(serials)
+
+    def _trails(self, serials: Mapping[tuple[int, int], str]) -> bool:
+        """Whether the header names this pack but the details another."""
+        # The details block itself carries no pack address.
+        place = (self.group_nr, self.pack_nr)
+        if self.served_place != place:
+            return False
+        if place in serials:
+            return self.pack_serial_number != serials[place]
+        return self.pack_serial_number in serials.values()
 
     async def _async_serves(self) -> bool:
         """Whether the block reports this pack."""
