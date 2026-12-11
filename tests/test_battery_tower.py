@@ -441,6 +441,8 @@ async def test_a_pack_that_is_not_switched_to_fails_alone(
     assert report.updated == {BATTERY_PACKS}
     assert report.failed == {}
     assert _answered(device) == {(0, 0): True, (1, 0): False, (2, 0): True}
+    # The header names another pack, so its details are not awaited.
+    assert [e.address for e in mock_modbus_unit.read_events].count(0x9048) == 3
 
 
 @pytest.mark.parametrize("stale_reads", [1, 3])

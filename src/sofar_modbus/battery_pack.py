@@ -204,13 +204,14 @@ class BatteryPack(SofarComponent):
                 return
 
     async def async_read_details(self, stale_serial: str | None) -> bool:
-        """Read the block, waiting while it still shows the previous pack.
-
-        The tower refreshes the pack details a moment after the header.
-        """
+        """Read the block, waiting while its details trail the header."""
         await self.async_update(notify=False)
         for _ in range(_SETTLE_STEPS):
-            if not stale_serial or self.pack_serial_number != stale_serial:
+            if (
+                not stale_serial
+                or self.served_place != (self.group_nr, self.pack_nr)
+                or self.pack_serial_number != stale_serial
+            ):
                 return True
             await sleep(_SETTLE_STEP)
             await self.async_update(notify=False)
