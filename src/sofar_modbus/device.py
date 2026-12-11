@@ -409,6 +409,7 @@ class SofarInverter(Device):
         self._packs_answering: dict[tuple[int, int], bool] = {}
         # The pack the tower last served, so a sweep can skip a write.
         self._served_place: tuple[int, int] | None = None
+        self._served_serial: str | None = None
         # Every pack shares the one selection register.
         self._pack_lock = asyncio.Lock()
         self._has_fault_log = has_fault_log
@@ -1012,7 +1013,11 @@ class SofarInverter(Device):
         pack.answered = False
         try:
             await pack.async_select()
-            await pack.async_update(notify=False)
+            fresh = await pack.async_read_details(
+                None
+                if self._served_place == (pack.group_nr, pack.pack_nr)
+                else self._served_serial
+            )
         except ModbusConnectionError:
             raise  # a dead link says nothing about the pack
         except ModbusError as err:
@@ -1020,14 +1025,17 @@ class SofarInverter(Device):
             raise
         served = pack.served_place
         assert served is not None  # pack_id declares no nan
-        pack.answered = served == (pack.group_nr, pack.pack_nr)
-        if pack.answered:
-            self._served_place = served
-            self._note_pack(pack, None)
-        else:
+        if served != (pack.group_nr, pack.pack_nr):
             self._note_pack(
                 pack, f"the tower serves pack {served[1]} of group {served[0]}"
             )
+        elif not fresh:
+            self._note_pack(pack, "the tower still shows another pack's details")
+        else:
+            pack.answered = True
+            self._served_place = served
+            self._served_serial = pack.pack_serial_number
+            self._note_pack(pack, None)
 
     def _note_pack(self, pack: BatteryPack, silence: str | None) -> None:
         """Log a pack starting or stopping to answer."""

@@ -95,6 +95,36 @@ def switch_on_selection(
     unit.on_write(on_write)
 
 
+def lag_details_behind_selection(
+    monkeypatch: pytest.MonkeyPatch, unit: MockModbusUnit, stale_reads: int
+) -> None:
+    """Switch the header at once but the details only after some reads."""
+    pending: dict[int, int | list[int]] = {}
+    left = 0
+    read = unit.read_holding_registers
+
+    def on_write(event: WriteEvent) -> None:
+        nonlocal left
+        if event.address != 0x9020 or event.values[0] not in PACK_HOLDING:
+            return
+        serves = dict(PACK_HOLDING[event.values[0]])
+        unit.holding[0x9044] = serves.pop(0x9044)
+        pending.update(serves)
+        left = stale_reads
+
+    async def read_holding_registers(address: int, count: int) -> list[int]:
+        nonlocal left
+        if pending and address <= 0x9048 < address + count:
+            if left == 0:
+                unit.holding.update(pending)
+                pending.clear()
+            left -= 1
+        return await read(address, count)
+
+    unit.on_write(on_write)
+    monkeypatch.setattr(unit, "read_holding_registers", read_holding_registers)
+
+
 @pytest.fixture
 def tower_unit(mock_modbus_unit: MockModbusUnit) -> MockModbusUnit:
     """A three-group BTS tower serving whichever pack is selected."""
@@ -411,6 +441,45 @@ async def test_a_pack_that_is_not_switched_to_fails_alone(
     assert report.updated == {BATTERY_PACKS}
     assert report.failed == {}
     assert _answered(device) == {(0, 0): True, (1, 0): False, (2, 0): True}
+
+
+@pytest.mark.parametrize("stale_reads", [1, 3])
+async def test_details_lagging_behind_the_header_are_waited_for(
+    mock_modbus_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    stale_reads: int,
+) -> None:
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update(TOWER_HOLDING)
+    mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
+    lag_details_behind_selection(monkeypatch, mock_modbus_unit, stale_reads)
+    device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
+
+    report = await device.async_update_packs()
+
+    assert report.updated == {BATTERY_PACKS}
+    assert _answered(device) == {(0, 0): True, (1, 0): True, (2, 0): True}
+    assert [p.pack_serial_number for p in device.battery_packs.values()] == [
+        "2004400VE0",
+        "2004400VE1",
+        "2004400VE2",
+    ]
+    assert [p.pack_cycles for p in device.battery_packs.values()] == [64, 77, 78]
+
+
+async def test_details_that_never_catch_up_fail_the_pack_alone(
+    mock_modbus_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update(TOWER_HOLDING)
+    mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
+    lag_details_behind_selection(monkeypatch, mock_modbus_unit, 1000)
+    device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
+
+    report = await device.async_update_packs()
+
+    assert report.updated == {BATTERY_PACKS}
+    assert _answered(device) == {(0, 0): True, (1, 0): False, (2, 0): False}
 
 
 async def test_a_pack_whose_read_fails_fails_alone(
