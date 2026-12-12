@@ -67,14 +67,19 @@ PACK_HOLDING: dict[int, dict[int, int | list[int]]] = {
 }
 
 
-def selection_writes(unit: MockModbusUnit) -> list[int]:
-    """Record every word written to the selection register."""
+def selection_writes(
+    monkeypatch: pytest.MonkeyPatch, unit: MockModbusUnit
+) -> list[int]:
+    """Record every word sent to the selection register, landed or not."""
     writes: list[int] = []
-    unit.on_write(
-        lambda event: (
-            writes.append(event.values[0]) if event.address == 0x9020 else None
-        )
-    )
+    write = unit.write_registers
+
+    async def write_registers(address: int, values: list[int]) -> None:
+        if address == 0x9020:
+            writes.append(values[0])
+        await write(address, values)
+
+    monkeypatch.setattr(unit, "write_registers", write_registers)
     return writes
 
 
@@ -88,6 +93,35 @@ def switch_on_selection(
             unit.holding.update(serves[event.values[0]])
 
     unit.on_write(on_write)
+
+
+def lag_details_behind_selection(
+    monkeypatch: pytest.MonkeyPatch,
+    unit: MockModbusUnit,
+    stale_reads: dict[int, int],
+) -> None:
+    """Switch the header at once, each pack's details in turn, later."""
+    landings: list[tuple[int, dict[int, int | list[int]]]] = []
+    reads = 0
+    read = unit.read_holding_registers
+
+    def on_write(event: WriteEvent) -> None:
+        if event.address != 0x9020 or event.values[0] not in PACK_HOLDING:
+            return
+        details = dict(PACK_HOLDING[event.values[0]])
+        unit.holding[0x9044] = details.pop(0x9044)
+        landings.append((reads + stale_reads[event.values[0]], details))
+
+    async def read_holding_registers(address: int, count: int) -> list[int]:
+        nonlocal reads
+        if address <= 0x9048 < address + count:
+            reads += 1
+            while landings and landings[0][0] < reads:
+                unit.holding.update(landings.pop(0)[1])
+        return await read(address, count)
+
+    unit.on_write(on_write)
+    monkeypatch.setattr(unit, "read_holding_registers", read_holding_registers)
 
 
 @pytest.fixture
@@ -237,7 +271,7 @@ async def test_a_stored_tower_survives_a_timed_out_probe(
 
 @pytest.mark.parametrize("layout", [0x0000, 0x0300, 0x0001])
 async def test_a_stored_tower_laying_out_no_packs_is_dropped(
-    tower_unit: MockModbusUnit, layout: int
+    tower_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch, layout: int
 ) -> None:
     """The stored verdict kept it; the first layout read settles it."""
     tower_unit.fail_read(0x9007, ModbusTimeoutError("asleep"))
@@ -247,7 +281,7 @@ async def test_a_stored_tower_laying_out_no_packs_is_dropped(
     await device.async_update_readings()
     tower_unit.fail_read(0x9007, None)
     tower_unit.holding[0x900D] = layout
-    writes = selection_writes(tower_unit)
+    writes = selection_writes(monkeypatch, tower_unit)
 
     report = await device.async_update_packs()
 
@@ -298,10 +332,12 @@ async def test_a_busy_tower_fails_setup(
 
 
 async def test_every_pack_of_a_three_group_tower_is_read(
-    tower: SofarInverter, tower_unit: MockModbusUnit
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await tower.async_ensure_setup()
-    writes = selection_writes(tower_unit)
+    writes = selection_writes(monkeypatch, tower_unit)
     tower_unit.read_events.clear()
 
     report = await tower.async_update_packs()
@@ -327,11 +363,13 @@ async def test_every_pack_of_a_three_group_tower_is_read(
 
 
 async def test_a_sweep_starts_at_the_pack_the_tower_serves(
-    tower: SofarInverter, tower_unit: MockModbusUnit
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The last sweep left group 2 selected, so it costs no write."""
     await tower.async_update_packs()
-    writes = selection_writes(tower_unit)
+    writes = selection_writes(monkeypatch, tower_unit)
 
     assert (await tower.async_update_packs()).updated == {BATTERY_PACKS}
     assert writes == [0x0000, 0x0100]
@@ -339,12 +377,14 @@ async def test_a_sweep_starts_at_the_pack_the_tower_serves(
 
 
 async def test_a_tower_moved_by_another_client_still_reads_every_pack(
-    tower: SofarInverter, tower_unit: MockModbusUnit
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A stale start costs the writes an unordered sweep would."""
     await tower.async_update_packs()
     tower_unit.holding.update(PACK_HOLDING[0x0100])
-    writes = selection_writes(tower_unit)
+    writes = selection_writes(monkeypatch, tower_unit)
 
     await tower.async_update_packs()
 
@@ -353,7 +393,7 @@ async def test_a_tower_moved_by_another_client_still_reads_every_pack(
 
 
 async def test_a_pack_the_tower_ignored_does_not_move_the_start(
-    mock_modbus_unit: MockModbusUnit,
+    mock_modbus_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The tower still serves the last pack that answered."""
     mock_modbus_unit.holding.update(HOLDING)
@@ -364,7 +404,7 @@ async def test_a_pack_the_tower_ignored_does_not_move_the_start(
     )
     device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
     await device.async_update_packs()
-    writes = selection_writes(mock_modbus_unit)
+    writes = selection_writes(monkeypatch, mock_modbus_unit)
 
     await device.async_update_packs()
 
@@ -400,6 +440,112 @@ async def test_a_pack_that_is_not_switched_to_fails_alone(
     assert report.updated == {BATTERY_PACKS}
     assert report.failed == {}
     assert _answered(device) == {(0, 0): True, (1, 0): False, (2, 0): True}
+    # The header names another pack, so its details are not awaited.
+    assert [e.address for e in mock_modbus_unit.read_events].count(0x9048) == 3
+
+
+@pytest.mark.parametrize("stale_reads", [1, 3])
+async def test_details_lagging_behind_the_header_are_waited_for(
+    mock_modbus_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    stale_reads: int,
+) -> None:
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update(TOWER_HOLDING)
+    mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
+    lag_details_behind_selection(
+        monkeypatch, mock_modbus_unit, dict.fromkeys(PACK_HOLDING, stale_reads)
+    )
+    device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
+
+    report = await device.async_update_packs()
+
+    assert report.updated == {BATTERY_PACKS}
+    assert _answered(device) == {(0, 0): True, (1, 0): True, (2, 0): True}
+    assert [p.pack_serial_number for p in device.battery_packs.values()] == [
+        "2004400VE0",
+        "2004400VE1",
+        "2004400VE2",
+    ]
+    assert [p.pack_cycles for p in device.battery_packs.values()] == [64, 77, 78]
+
+
+async def test_a_header_that_flicks_back_is_waited_out(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group 1's header names it, then group 0 again for one block read."""
+    flicks = 1
+    read = tower_unit.read_holding_registers
+
+    async def read_holding_registers(address: int, count: int) -> list[int]:
+        nonlocal flicks
+        values = await read(address, count)
+        if address == 0x9044 and count > 1 and values[0] == 0x0100 and flicks:
+            flicks -= 1
+            return [0x0000, *values[1:]]
+        return values
+
+    monkeypatch.setattr(tower_unit, "read_holding_registers", read_holding_registers)
+
+    await tower.async_update_packs()
+
+    assert _answered(tower) == {(0, 0): True, (1, 0): True, (2, 0): True}
+    assert tower.battery_packs[1, 0].pack_serial_number == "2004400VE1"
+
+
+async def test_details_that_never_catch_up_fail_the_pack_alone(
+    mock_modbus_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update(TOWER_HOLDING)
+    mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
+    lag_details_behind_selection(
+        monkeypatch, mock_modbus_unit, dict.fromkeys(PACK_HOLDING, 1000)
+    )
+    device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
+
+    report = await device.async_update_packs()
+
+    assert report.updated == {BATTERY_PACKS}
+    assert _answered(device) == {(0, 0): True, (1, 0): False, (2, 0): False}
+
+
+async def test_a_known_pack_ignores_the_details_of_a_slower_one(
+    mock_modbus_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pack 0's details land while pack 1 is read, and are not its own."""
+    mock_modbus_unit.holding.update(HOLDING)
+    mock_modbus_unit.holding.update(TOWER_HOLDING)
+    mock_modbus_unit.holding.update(PACK_HOLDING[0x0000])
+    stale_reads = dict.fromkeys(PACK_HOLDING, 0)
+    lag_details_behind_selection(monkeypatch, mock_modbus_unit, stale_reads)
+    device = SofarInverter(mock_modbus_unit, serial_number=TOWER_SERIAL)
+    await device.async_update_packs()
+    stale_reads.update({0x0000: 12, 0x0100: 2})
+
+    await device.async_update_packs()
+
+    assert _answered(device) == {(0, 0): False, (1, 0): True, (2, 0): True}
+    assert device.battery_packs[1, 0].pack_serial_number == "2004400VE1"
+
+
+async def test_a_swapped_pack_answers_after_one_missed_sweep(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await tower.async_update_packs()
+    monkeypatch.setitem(PACK_HOLDING[0x0200], 0x9048, ascii_words("2004400VE9", 9))
+    tower_unit.holding[0x9048] = ascii_words("2004400VE9", 9)
+
+    await tower.async_update_packs()
+    assert _answered(tower)[2, 0] is False
+
+    await tower.async_update_packs()
+    assert _answered(tower)[2, 0] is True
+    assert tower.battery_packs[2, 0].pack_serial_number == "2004400VE9"
 
 
 async def test_a_pack_whose_read_fails_fails_alone(
@@ -414,6 +560,69 @@ async def test_a_pack_whose_read_fails_fails_alone(
 
     assert (await tower.async_update_packs()).updated == {BATTERY_PACKS}
     assert _answered(tower) == {(0, 0): True, (1, 0): True, (2, 0): False}
+
+
+@pytest.mark.parametrize(
+    "silence",
+    [
+        pytest.param(ModbusTimeoutError("no reply"), id="timeout"),
+        pytest.param(GatewayTargetError(), id="gateway"),
+    ],
+)
+async def test_two_unanswered_selections_end_the_sweep(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+    silence: ModbusError,
+) -> None:
+    """The third pack's selection is never sent."""
+    await tower.async_ensure_setup()
+    tower_unit.holding[0x9044] = 0x0200
+    writes = selection_writes(monkeypatch, tower_unit)
+    tower_unit.fail_write(0x9020, silence)
+
+    with pytest.raises(BatteryTowerSilentError):
+        await tower.async_update_packs()
+
+    assert writes == [0x0000, 0x0100]
+    assert _answered(tower) == {(0, 0): False, (1, 0): False, (2, 0): False}
+
+
+async def test_one_dropped_reply_does_not_end_the_sweep(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group 1's block read goes unanswered once; group 2 still reads."""
+    drops = 1
+    read = tower_unit.read_holding_registers
+
+    async def read_holding_registers(address: int, count: int) -> list[int]:
+        nonlocal drops
+        if address == 0x9044 and count > 1 and tower_unit.holding[0x9044] == 0x0100:
+            if drops:
+                drops -= 1
+                raise ModbusTimeoutError("no reply")
+        return await read(address, count)
+
+    monkeypatch.setattr(tower_unit, "read_holding_registers", read_holding_registers)
+
+    assert (await tower.async_update_packs()).updated == {BATTERY_PACKS}
+    assert _answered(tower) == {(0, 0): True, (1, 0): False, (2, 0): True}
+
+
+async def test_a_refused_selection_moves_on_to_the_next_pack(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await tower.async_ensure_setup()
+    writes = selection_writes(monkeypatch, tower_unit)
+    tower_unit.fail_write(0x9020, IllegalDataAddressError())
+
+    await tower.async_update_packs()
+
+    assert writes == [0x0100, 0x0200]
 
 
 async def test_no_pack_answering_fails_the_poll_with_its_error(
@@ -490,11 +699,13 @@ async def test_a_silent_tower_on_a_closed_link_raises_a_plain_timeout(
 
 
 async def test_an_offline_group_is_never_selected(
-    tower: SofarInverter, tower_unit: MockModbusUnit
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await tower.async_update_packs()
     tower_unit.holding[0x9022] = 0b101
-    writes = selection_writes(tower_unit)
+    writes = selection_writes(monkeypatch, tower_unit)
 
     assert (await tower.async_update_packs()).updated == {BATTERY_PACKS}
     assert 0x0100 not in writes
@@ -502,10 +713,12 @@ async def test_an_offline_group_is_never_selected(
 
 
 async def test_a_tower_with_every_group_offline_fails_the_poll(
-    tower: SofarInverter, tower_unit: MockModbusUnit
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tower_unit.holding[0x9022] = 0
-    writes = selection_writes(tower_unit)
+    writes = selection_writes(monkeypatch, tower_unit)
 
     report = await tower.async_update_packs()
 
@@ -593,7 +806,7 @@ async def test_overlapping_pack_polls_take_turns(
     """Every pack shares one selection register."""
     await tower.async_ensure_setup()
     yield_before_reads(monkeypatch, tower_unit)
-    writes = selection_writes(tower_unit)
+    writes = selection_writes(monkeypatch, tower_unit)
 
     reports = await asyncio.gather(
         tower.async_update_packs(),

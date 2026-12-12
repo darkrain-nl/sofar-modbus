@@ -130,7 +130,7 @@ _FAULT_LOG_ATTEMPTS = 3
 _ONLINE_GROUPS_REGISTER = 0x9022  # bit n set: group n answers the BMS
 # A gateway reports a silent device as a target failure.
 _SILENCES = (ModbusTimeoutError, GatewayTargetError)
-# Timeouts in a row, from components that answered before, end a poll.
+# Timeouts in a row that end a poll or a pack sweep; one is no proof.
 _SILENT_RUN = 2
 # The inquiry word addresses groups and packs in four bits each.
 _ADDRESSABLE = 16
@@ -412,6 +412,8 @@ class SofarInverter(Device):
         self._packs_answering: dict[tuple[int, int], bool] = {}
         # The pack the tower last served, so a sweep can skip a write.
         self._served_place: tuple[int, int] | None = None
+        # Each pack's serial, as the details block last showed it.
+        self._pack_serials: dict[tuple[int, int], str] = {}
         # Every pack shares the one selection register.
         self._pack_lock = asyncio.Lock()
         self._has_fault_log = has_fault_log
@@ -971,9 +973,13 @@ class SofarInverter(Device):
         except ModbusError as err:
             return UpdateReport(failed={BATTERY_PACKS: err})
         failure = ModbusError("no battery pack answered")
+        silent = 0
         for pack in self._sweep_order():
             if not online >> pack.group_nr & 1:
                 self._note_pack(pack, "its group is offline")
+                continue
+            if silent == _SILENT_RUN:
+                self._note_pack(pack, "the packs before it went unanswered")
                 continue
             try:
                 await self._async_read_pack(pack)
@@ -981,6 +987,10 @@ class SofarInverter(Device):
                 raise
             except ModbusError as err:
                 failure = err
+                # A silent tower ignores the later packs' selection writes.
+                silent = silent + 1 if isinstance(err, _SILENCES) else 0
+            else:
+                silent = 0
         if not any(pack.answered for pack in self._battery_packs.values()):
             return UpdateReport(failed={BATTERY_PACKS: failure})
         for pack in self._battery_packs.values():
@@ -1015,24 +1025,30 @@ class SofarInverter(Device):
     async def _async_read_pack(self, pack: BatteryPack) -> None:
         """Select ``pack`` and read it, flagging whether the tower served it."""
         pack.answered = False
+        place = (pack.group_nr, pack.pack_nr)
         try:
-            await pack.async_select()
-            await pack.async_update(notify=False)
+            if (served := await pack.async_select()) != place:
+                # async_read_pack's caller learns from pack_id what it serves.
+                await pack.async_update(notify=False)
+                self._note_pack(
+                    pack, f"the tower serves pack {served[1]} of group {served[0]}"
+                )
+                return
+            if not await pack.async_read_details(self._pack_serials):
+                # A pack swapped for another must not stay unread.
+                self._pack_serials.pop(place, None)
+                self._note_pack(pack, "the tower still shows another pack")
+                return
         except ModbusConnectionError:
             raise  # a dead link says nothing about the pack
         except ModbusError as err:
             self._note_pack(pack, repr(err))
             raise
-        served = pack.served_place
-        assert served is not None  # pack_id declares no nan
-        pack.answered = served == (pack.group_nr, pack.pack_nr)
-        if pack.answered:
-            self._served_place = served
-            self._note_pack(pack, None)
-        else:
-            self._note_pack(
-                pack, f"the tower serves pack {served[1]} of group {served[0]}"
-            )
+        pack.answered = True
+        self._served_place = place
+        if pack.pack_serial_number:
+            self._pack_serials[place] = pack.pack_serial_number
+        self._note_pack(pack, None)
 
     def _note_pack(self, pack: BatteryPack, silence: str | None) -> None:
         """Log a pack starting or stopping to answer."""

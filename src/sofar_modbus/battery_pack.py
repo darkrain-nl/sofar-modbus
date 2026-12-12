@@ -12,6 +12,8 @@ from .model import SofarComponent
 from .variants import BAT_BTS
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from modbus_connection import ModbusUnit
 
 _BMS_INQUIRE_REGISTER = 0x9020  # selects which pack 0x9044+ reports
@@ -184,28 +186,52 @@ class BatteryPack(SofarComponent):
             return None
         return _place(pack_id)
 
-    async def async_select(self) -> None:
-        """Point the block at this pack and wait for the tower to switch."""
+    async def async_select(self) -> tuple[int, int]:
+        """Point the block at this pack; the place the tower then serves."""
         for name, value in (("pack", self.pack_nr), ("group", self.group_nr)):
             if not 0 <= value <= 15:
                 raise ValueError(f"battery {name} {value} is outside 0-15")
+        place = (self.group_nr, self.pack_nr)
         # Some towers reject the write yet already serve the wanted pack.
-        if await self._async_serves():
-            return
-        await self._unit.write_register(
-            _BMS_INQUIRE_REGISTER, self.group_nr << 8 | self.pack_nr
+        if (served := await self._async_served_place()) == place:
+            return served
+        # Sofar documents FC 0x10 as its only write function code.
+        await self._unit.write_registers(
+            _BMS_INQUIRE_REGISTER, [self.group_nr << 8 | self.pack_nr]
         )
-        if await self._async_serves():
-            return
+        served = await self._async_served_place()
         for _ in range(_SETTLE_STEPS):
+            if served == place:
+                return served
             await sleep(_SETTLE_STEP)
-            if await self._async_serves():
-                return
+            served = await self._async_served_place()
+        return served
 
-    async def _async_serves(self) -> bool:
-        """Whether the block reports this pack."""
+    async def async_read_details(self, serials: Mapping[tuple[int, int], str]) -> bool:
+        """Read the block, waiting while it still shows another pack."""
+        await self.async_update(notify=False)
+        for _ in range(_SETTLE_STEPS):
+            if not self._trails(serials):
+                return True
+            await sleep(_SETTLE_STEP)
+            await self.async_update(notify=False)
+        return not self._trails(serials)
+
+    def _trails(self, serials: Mapping[tuple[int, int], str]) -> bool:
+        """Whether the block still shows another pack, in part or whole."""
+        place = (self.group_nr, self.pack_nr)
+        # Some towers' headers flick back to the previous pack.
+        if self.served_place != place:
+            return True
+        # The details block itself carries no pack address.
+        if place in serials:
+            return self.pack_serial_number != serials[place]
+        return self.pack_serial_number in serials.values()
+
+    async def _async_served_place(self) -> tuple[int, int]:
+        """The (group_nr, pack_nr) the header names right now."""
         [pack_id] = await self._unit.read_holding_registers(_PACK_ID_REGISTER, 1)
-        return _place(pack_id) == (self.group_nr, self.pack_nr)
+        return _place(pack_id)
 
 
 def _place(pack_id: int) -> tuple[int, int]:
