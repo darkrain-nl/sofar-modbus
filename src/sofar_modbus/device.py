@@ -130,7 +130,7 @@ _FAULT_LOG_ATTEMPTS = 3
 _ONLINE_GROUPS_REGISTER = 0x9022  # bit n set: group n answers the BMS
 # A gateway reports a silent device as a target failure.
 _SILENCES = (ModbusTimeoutError, GatewayTargetError)
-# Timeouts in a row, from components that answered before, end a poll.
+# Timeouts in a row that end a poll or a pack sweep; one is no proof.
 _SILENT_RUN = 2
 # The inquiry word addresses groups and packs in four bits each.
 _ADDRESSABLE = 16
@@ -973,13 +973,13 @@ class SofarInverter(Device):
         except ModbusError as err:
             return UpdateReport(failed={BATTERY_PACKS: err})
         failure = ModbusError("no battery pack answered")
-        stalled = False
+        silent = 0
         for pack in self._sweep_order():
             if not online >> pack.group_nr & 1:
                 self._note_pack(pack, "its group is offline")
                 continue
-            if stalled:
-                self._note_pack(pack, "an earlier pack went unanswered")
+            if silent == _SILENT_RUN:
+                self._note_pack(pack, "the packs before it went unanswered")
                 continue
             try:
                 await self._async_read_pack(pack)
@@ -988,7 +988,9 @@ class SofarInverter(Device):
             except ModbusError as err:
                 failure = err
                 # A silent tower ignores the later packs' selection writes.
-                stalled = isinstance(err, _SILENCES)
+                silent = silent + 1 if isinstance(err, _SILENCES) else 0
+            else:
+                silent = 0
         if not any(pack.answered for pack in self._battery_packs.values()):
             return UpdateReport(failed={BATTERY_PACKS: failure})
         for pack in self._battery_packs.values():

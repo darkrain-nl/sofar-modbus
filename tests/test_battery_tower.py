@@ -569,20 +569,46 @@ async def test_a_pack_whose_read_fails_fails_alone(
         pytest.param(GatewayTargetError(), id="gateway"),
     ],
 )
-async def test_an_unanswered_selection_ends_the_sweep(
+async def test_two_unanswered_selections_end_the_sweep(
     tower: SofarInverter,
     tower_unit: MockModbusUnit,
     monkeypatch: pytest.MonkeyPatch,
     silence: ModbusError,
 ) -> None:
-    """The pack already served still reads; no later write is sent."""
+    """The third pack's selection is never sent."""
     await tower.async_ensure_setup()
+    tower_unit.holding[0x9044] = 0x0200
     writes = selection_writes(monkeypatch, tower_unit)
     tower_unit.fail_write(0x9020, silence)
 
+    with pytest.raises(BatteryTowerSilentError):
+        await tower.async_update_packs()
+
+    assert writes == [0x0000, 0x0100]
+    assert _answered(tower) == {(0, 0): False, (1, 0): False, (2, 0): False}
+
+
+async def test_one_dropped_reply_does_not_end_the_sweep(
+    tower: SofarInverter,
+    tower_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group 1's block read goes unanswered once; group 2 still reads."""
+    drops = 1
+    read = tower_unit.read_holding_registers
+
+    async def read_holding_registers(address: int, count: int) -> list[int]:
+        nonlocal drops
+        if address == 0x9044 and count > 1 and tower_unit.holding[0x9044] == 0x0100:
+            if drops:
+                drops -= 1
+                raise ModbusTimeoutError("no reply")
+        return await read(address, count)
+
+    monkeypatch.setattr(tower_unit, "read_holding_registers", read_holding_registers)
+
     assert (await tower.async_update_packs()).updated == {BATTERY_PACKS}
-    assert writes == [0x0100]
-    assert _answered(tower) == {(0, 0): True, (1, 0): False, (2, 0): False}
+    assert _answered(tower) == {(0, 0): True, (1, 0): False, (2, 0): True}
 
 
 async def test_a_refused_selection_moves_on_to_the_next_pack(
