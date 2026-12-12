@@ -55,6 +55,8 @@ EXAMPLES = """examples:
   uv run script/query.py 192.168.1.50 --raw --registers 0x1480:40 --registers 0x2004
   # a hybrid with a BTS tower, every pack included, with the reasons
   uv run script/query.py 192.168.1.50 --packs --debug
+  # six pack polls 30 s apart, to see whether a failure repeats
+  uv run script/query.py 192.168.1.50 --packs --pack-polls 6 --pack-interval 30
 """
 
 
@@ -67,6 +69,13 @@ def _timings(stats: LinkStats) -> str:
         f"p95 {stats.p95 * 1000:.0f} ms, "
         f"slowest {stats.slowest * 1000:.0f} ms"
     )
+
+
+def _positive_int(text: str) -> int:
+    """Parse a whole number of at least 1."""
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number from 1")
+    return int(text)
 
 
 def _register_range(text: str) -> tuple[int, int]:
@@ -130,10 +139,14 @@ async def _read_registers(
     return reads
 
 
-async def _sweep_packs(inverter: SofarInverter, unit: TimedUnit) -> list[str]:
+async def _sweep_packs(
+    inverter: SofarInverter, unit: TimedUnit, polls: int, interval: float
+) -> list[str]:
     """Each pack poll's outcome, as Core's pack coordinator runs it."""
     sweeps: list[str] = []
-    for number in range(1, PACK_SWEEPS + 1):
+    for number in range(1, polls + 1):
+        if number > 1:
+            await asyncio.sleep(interval)
         reads, started = unit.reads, time.monotonic()
         sweeps.append(
             f"Pack poll {number}: {await _pack_poll(inverter)}, "
@@ -259,8 +272,22 @@ async def main() -> int:
     parser.add_argument(
         "--packs",
         action="store_true",
-        help=f"also poll every BTS battery pack {PACK_SWEEPS} times; selecting "
-        "one writes the tower's pack selection register (0x9020)",
+        help="also poll every BTS battery pack; selecting one writes the "
+        "tower's pack selection register (0x9020)",
+    )
+    parser.add_argument(
+        "--pack-polls",
+        type=_positive_int,
+        default=PACK_SWEEPS,
+        metavar="N",
+        help=f"how many pack polls --packs runs (default {PACK_SWEEPS})",
+    )
+    parser.add_argument(
+        "--pack-interval",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="pause between pack polls (default 0, back to back)",
     )
     parser.add_argument(
         "--debug",
@@ -269,6 +296,8 @@ async def main() -> int:
         "and every Modbus frame, each with milliseconds since start",
     )
     args = parser.parse_args()
+    if not args.packs and (args.pack_polls != PACK_SWEEPS or args.pack_interval):
+        parser.error("--pack-polls and --pack-interval need --packs")
     if args.legacy and (args.pm or args.raw or args.packs):
         parser.error("--legacy reads raw blocks only; drop --pm, --raw and --packs")
     if args.debug:
@@ -300,7 +329,9 @@ async def main() -> int:
         masks = await inverter.async_read_masks()
         mask_type = await _mask_type(timed)
         if args.packs and inverter.has_battery_tower:
-            sweeps = await _sweep_packs(inverter, timed)
+            sweeps = await _sweep_packs(
+                inverter, timed, args.pack_polls, args.pack_interval
+            )
         registers = await _read_registers(timed, args.registers)
         raw = await inverter.async_read_raw() if args.raw else None
     except ModbusError as err:
