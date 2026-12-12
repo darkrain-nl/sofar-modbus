@@ -150,7 +150,11 @@ async def test_hybrid(
 
 @pytest.mark.parametrize(
     ("capture", "pv_strings"),
-    [("ktlx_g3_4_4", range(1, 3)), ("esi_10k_t1", range(1, 4))],
+    [
+        ("ktlx_g3_4_4", range(1, 3)),
+        ("esi_10k_t1", range(1, 4)),
+        ("hyd_20ktl_3ph", range(1, 3)),
+    ],
 )
 async def test_replayed_capture(
     mock_modbus_unit: MockModbusUnit,
