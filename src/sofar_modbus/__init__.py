@@ -65,6 +65,7 @@ from .enums import (
 from .fault_log import FaultLog
 from .faults import FAULTS, FAULTS_BY_ID, Fault, FaultCategory, FaultLogEntry
 from .inverter import GridOutput, Identity, InverterState
+from .legacy import SofarLegacyInverter
 from .masks import async_detect_type
 from .model import CorrectedTotal, SofarComponent, UpdateReport
 from .offgrid import OffGridSinglePhase, OffGridThreePhase, OffGridTotals
@@ -193,6 +194,7 @@ __all__ = [
     "SilentError",
     "SofarComponent",
     "SofarInverter",
+    "SofarLegacyInverter",
     "SyncRtcResult",
     "SystemState",
     "UpdateReport",

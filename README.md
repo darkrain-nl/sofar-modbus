@@ -18,14 +18,25 @@ prefixes: `SP1`, `SP2`, `ZP1`, `ZP2`, `SM2E`, `ZM2E`, `SH3E`, `SS2E`, `ZS2E`,
 `SQ1ES1`, `SA1`, `SB1`, `SC1`, `SD1`, `SF4`, `SH1`, `SL1`, `SJ2`, `SS1`.
 Includes the Azzurro and ZCS rebadges.
 
-**Have an older-generation inverter?** Those use a different register map
-(the 0x0000 and 0x0200 blocks), and support for them needs someone who can test
-on the real thing. If you own one and would like to help bring it back, please
-[open an issue](https://github.com/darkrain-nl/sofar-modbus/issues) with the
-output of `uv run script/query.py <address> --legacy` (see [Checking a real
-inverter](#checking-a-real-inverter)). It reads just the serial number and the
-raw register blocks, which is enough to get started, and an earlier draft of the
-map in the git history gives a head start.
+**`SofarLegacyInverter`** reads the older generation's PV inverters, the
+1-40kW G1 range (KTL-X, TL-G3 and their kin), over the one holding block
+from 0x0000, with the serial number and firmware versions in an identity
+record at input 0x2000-0x200F. It is read-only, and a poll is a single
+request. Serial prefixes: `SA1`, `SA3`,
+`SB1`, `ZA3` (single phase), `SC1`, `SD1`, `SF4`, `SH1`, `SJ2`, `SL1` (three
+phase) and `SM1`. The map follows Sofar's "1-40kW-G1" protocol v1.01 and is
+pinned against an SF4 KTL-X and an SA3 TL-G3. This generation's storage
+inverters (`SE1E`, `SM1E`, `ZE1E`, `ZM1E`, the 0x0200 block) are not
+supported. The two generations share serial prefixes and an older inverter
+times out on the newer map rather than refusing it, so neither class guesses:
+try `SofarInverter.async_detect()` first, and `SofarLegacyInverter.async_detect()`
+when it raises `InverterSilentError`.
+
+```python
+inverter = await SofarLegacyInverter.async_detect(connection.for_unit(1))
+report = await inverter.async_update()
+print(inverter.serial_number, inverter.pv.active_power, "kW")
+```
 
 What an inverter serves depends on its model: single or three phase, PV-only
 or hybrid, how many MPPT trackers, whether off-grid (EPS) and parallel-system

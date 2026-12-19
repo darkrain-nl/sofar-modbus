@@ -38,7 +38,7 @@ PACK_SWEEPS = 2
 RegisterRead = tuple[int, int, list[int] | str]
 
 # An older inverter keeps its serial in the input registers.
-LEGACY_SERIAL = (0x2002, 6)
+LEGACY_SERIAL = (0x2000, 16)  # the identity record, read whole
 # The holding blocks the earlier draft of the older map read.
 LEGACY_BLOCKS = [(0x0000, 33), (0x0200, 70), (0x0250, 6)]
 
@@ -229,7 +229,10 @@ async def _query_legacy(unit: TimedUnit, ranges: list[tuple[int, int]]) -> int:
         print(f"Could not read the serial number: {_error(err)}")
         print(f"{unit.reads} Modbus reads, {_timings(unit.stats)}")
         return 1
-    serial = b"".join(word.to_bytes(2) for word in words).decode("ascii", "replace")
+    # The production code, then seven words of serial number.
+    serial = b"".join(word.to_bytes(2) for word in words[1:8]).decode(
+        "ascii", "replace"
+    )
     _line("Serial number", serial.strip("\x00 "))
     _print_registers(await _read_registers(unit, [*LEGACY_BLOCKS, *ranges]))
     print(f"\n{unit.reads} Modbus reads, {_timings(unit.stats)}")
