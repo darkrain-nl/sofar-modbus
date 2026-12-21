@@ -51,7 +51,7 @@ EXAMPLES = """examples:
   # an older-generation inverter: its serial and raw blocks, for an issue
   uv run script/query.py 192.168.1.50 --legacy
   # every register read, plus ranges the library does not model
-  uv run script/query.py 192.168.1.50 --raw --registers 0x1480:40 --registers 0x2004
+  uv run script/query.py 192.168.1.50 --raw --registers 0x0800:12 --registers 0x2004
   # a hybrid with a BTS tower, every pack included, with the reasons
   uv run script/query.py 192.168.1.50 --packs --debug
   # six pack polls 30 s apart, to see whether a failure repeats
