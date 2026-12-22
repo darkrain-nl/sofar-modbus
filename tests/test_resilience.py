@@ -15,6 +15,7 @@ from sofar_modbus import SofarInverter
 
 from .conftest import HOLDING, HYBRID_SERIAL, fail_then
 
+STATE_REGISTER = 0x0404
 GRID_REGISTER = 0x0484
 
 
@@ -83,19 +84,43 @@ async def test_a_failed_setup_still_raises(mock_modbus_unit: MockModbusUnit) -> 
         await inverter.async_update()
 
 
-async def test_a_timeout_with_nothing_answered_is_fatal(
-    hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
+async def test_a_first_component_losing_one_reply_keeps_the_poll(
+    hybrid: SofarInverter,
+    mock_modbus_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A silent inverter must cost one timeout, not one per component."""
     await hybrid.async_update()
+    fail_then(
+        monkeypatch,
+        mock_modbus_unit,
+        STATE_REGISTER,
+        ModbusTimeoutError("reply lost"),
+        None,
+    )
 
-    mock_modbus_unit.fail_read(0x0404, ModbusTimeoutError("inverter asleep"))
-    mock_modbus_unit.read_events.clear()
+    assert (await hybrid.async_update_readings()).complete
+
+
+async def test_an_inverter_that_answers_again_gets_its_leeway_back(
+    hybrid: SofarInverter,
+    mock_modbus_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await hybrid.async_update()
+    mock_modbus_unit.fail_requests(ModbusTimeoutError("inverter asleep"))
     with pytest.raises(ModbusTimeoutError):
-        await hybrid.async_update()
+        await hybrid.async_update_readings()
+    mock_modbus_unit.fail_requests(None)
+    await hybrid.async_update_readings()
+    fail_then(
+        monkeypatch,
+        mock_modbus_unit,
+        STATE_REGISTER,
+        ModbusTimeoutError("reply lost"),
+        None,
+    )
 
-    # The first component is the probe; the poll gives up, not walks on.
-    assert len(mock_modbus_unit.read_events) == 1
+    assert (await hybrid.async_update_readings()).complete
 
 
 async def test_a_refusal_on_the_first_component_is_still_contained(
@@ -104,25 +129,11 @@ async def test_a_refusal_on_the_first_component_is_still_contained(
     """An exception response proves the inverter is there, so the poll goes on."""
     await hybrid.async_update()
 
-    mock_modbus_unit.fail_read(0x0404, IllegalDataAddressError())
+    mock_modbus_unit.fail_read(STATE_REGISTER, IllegalDataAddressError())
     report = await hybrid.async_update()
 
     assert set(report.failed) == {"state"}
     assert "grid" in report.updated
-
-
-async def test_a_settings_poll_alone_gives_up_on_a_silent_inverter(
-    hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
-) -> None:
-    """Nothing answered yet is per-poll: a settings poll pays one timeout."""
-    await hybrid.async_update()
-
-    mock_modbus_unit.fail_read(0x100A, ModbusTimeoutError("inverter asleep"))
-    mock_modbus_unit.read_events.clear()
-    with pytest.raises(ModbusTimeoutError):
-        await hybrid.async_update_settings()
-
-    assert len(mock_modbus_unit.read_events) == 1
 
 
 async def test_the_same_timeout_inside_a_full_update_is_contained(

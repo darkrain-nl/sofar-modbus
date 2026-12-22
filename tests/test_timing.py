@@ -649,8 +649,10 @@ async def test_an_open_whose_poll_raised_is_judged_by_the_next(
     """The reads happened, so what they say about opening the link stands."""
     inverter, _ = tuned
     for _ in range(FAILED_OPENS):
-        await mock_modbus_unit.disconnect()
         mock_modbus_unit.fail_requests(ModbusTimeoutError("not ready yet"))
+        with pytest.raises(ModbusTimeoutError):
+            await inverter.async_update_readings()
+        await mock_modbus_unit.disconnect()
         with pytest.raises(ModbusTimeoutError):
             await inverter.async_update_readings()
         mock_modbus_unit.fail_requests(None)
