@@ -32,9 +32,14 @@ ENERGY_REGISTER = 0x0684
 METER_ENERGY_REGISTER = 0x0688
 RATING_REGISTER = 0x06ED
 SERIAL_REGISTER = 0x0445
-RTC_SYNC_REGISTER = 0x100A
 
 THREE_IN_A_ROW = (GRID_REGISTER, OFFGRID_REGISTER, OFFGRID_THREE_PHASE_REGISTER)
+
+POLLS = [
+    SofarInverter.async_update_readings,
+    SofarInverter.async_update_settings,
+    SofarInverter.async_update,
+]
 
 
 def answer_with(
@@ -48,33 +53,40 @@ def answer_with(
     monkeypatch.setattr(unit, "read_holding_registers", read)
 
 
-@pytest.mark.parametrize(
-    ("poll", "address"),
-    [
-        pytest.param(
-            SofarInverter.async_update_readings, STATE_REGISTER, id="readings"
-        ),
-        pytest.param(
-            SofarInverter.async_update_settings, RTC_SYNC_REGISTER, id="settings"
-        ),
-        pytest.param(SofarInverter.async_update, STATE_REGISTER, id="update"),
-    ],
-)
-async def test_a_first_up_timeout_on_an_open_link_is_silence(
+@pytest.mark.parametrize("poll", POLLS)
+async def test_timeouts_alone_on_an_open_link_are_silence(
     hybrid: SofarInverter,
     mock_modbus_unit: MockModbusUnit,
     poll: Callable[[SofarInverter], Awaitable[UpdateReport]],
-    address: int,
 ) -> None:
     await hybrid.async_update()
     timeout = ModbusTimeoutError("inverter asleep")
-    mock_modbus_unit.fail_read(address, timeout)
+    mock_modbus_unit.fail_requests(timeout)
 
     with pytest.raises(InverterSilentError, match="inverter asleep") as info:
         await poll(hybrid)
 
     assert info.value.__cause__ is timeout
     assert hybrid.connected
+
+
+@pytest.mark.parametrize("poll", POLLS)
+async def test_a_silent_inverter_costs_one_run_then_one_timeout_a_poll(
+    hybrid: SofarInverter,
+    mock_modbus_unit: MockModbusUnit,
+    poll: Callable[[SofarInverter], Awaitable[UpdateReport]],
+) -> None:
+    """The first component probes only an inverter already found silent."""
+    await hybrid.async_update()
+    mock_modbus_unit.fail_requests(ModbusTimeoutError("inverter asleep"))
+    timeouts = []
+    for _ in range(3):
+        mock_modbus_unit.read_events.clear()
+        with pytest.raises(InverterSilentError):
+            await poll(hybrid)
+        timeouts.append(len(mock_modbus_unit.read_events))
+
+    assert timeouts == [4, 1, 1]
 
 
 async def test_a_timeout_during_setup_on_an_open_link_is_silence(
@@ -88,15 +100,7 @@ async def test_a_timeout_during_setup_on_an_open_link_is_silence(
         await inverter.async_update_readings()
 
 
-SETUP_POLLS = [
-    SofarInverter.async_update_readings,
-    SofarInverter.async_update_settings,
-    SofarInverter.async_update,
-    SofarInverter.async_update_packs,
-]
-
-
-@pytest.mark.parametrize("poll", SETUP_POLLS)
+@pytest.mark.parametrize("poll", [*POLLS, SofarInverter.async_update_packs])
 @pytest.mark.parametrize(
     "serial_number",
     [
@@ -151,7 +155,7 @@ async def test_a_timeout_that_closes_the_link_stays_a_plain_timeout(
 ) -> None:
     await hybrid.async_update()
     drop_link_on_read(monkeypatch, mock_modbus_connection, mock_modbus_unit)
-    mock_modbus_unit.fail_read(STATE_REGISTER, ModbusTimeoutError("adapter gone"))
+    mock_modbus_unit.fail_requests(ModbusTimeoutError("adapter gone"))
 
     with pytest.raises(ModbusTimeoutError) as info:
         await hybrid.async_update_readings()
@@ -279,14 +283,7 @@ async def test_detection_keeps_a_gateway_error(
         await SofarInverter.async_detect(mock_modbus_unit)
 
 
-@pytest.mark.parametrize(
-    "poll",
-    [
-        SofarInverter.async_update_readings,
-        SofarInverter.async_update_settings,
-        SofarInverter.async_update,
-    ],
-)
+@pytest.mark.parametrize("poll", POLLS)
 @pytest.mark.parametrize(
     "errors",
     [

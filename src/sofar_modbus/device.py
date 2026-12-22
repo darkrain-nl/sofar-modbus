@@ -415,6 +415,7 @@ class SofarInverter(Device):
         self._battery_config_lock = asyncio.Lock()
         self._unrecognized = False
         self._identity_pending = False
+        self._last_poll_answered = False
         self._packs_answering: dict[tuple[int, int], bool] = {}
         # The pack the tower last served, so a sweep can skip a write.
         self._served_place: tuple[int, int] | None = None
@@ -843,6 +844,7 @@ class SofarInverter(Device):
             ]
             with _silent_on_open_link(self._link, keep_gateway_error=False):
                 await self._async_read(names, report, give_up=True)
+            self._last_poll_answered = bool(report.updated)
             first = dict(report.failed)
             if report.failed and report.updated:
                 report.failed.clear()
@@ -851,6 +853,7 @@ class SofarInverter(Device):
             if self._identity_pending and report.updated:
                 await self._async_try_identity(1)
         except ModbusError:
+            self._last_poll_answered = False
             self._tuner.observe_failure()
             raise
         self._tuner.observe(
@@ -885,7 +888,8 @@ class SofarInverter(Device):
             except ModbusConnectionError:
                 raise
             except ModbusTimeoutError as err:
-                if not report.updated and not report.failed:
+                # Until a poll is answered, one timeout reads as asleep.
+                if not (report.updated or report.failed or self._last_poll_answered):
                     raise
                 # A model's absent block times out on every poll.
                 if give_up and name in self._tuner.answered:

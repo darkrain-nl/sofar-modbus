@@ -357,6 +357,10 @@ Sofar inverters sleep at night while their adapter stays up. A poll or
 open, raises `InverterSilentError`, a `ModbusTimeoutError`. A closed link
 raises the plain `ModbusTimeoutError`: then the adapter is gone too.
 
+A link may lose a few replies, so a poll gives up only after four components
+in a row time out. Once an inverter is silent, each poll costs one timeout
+until it answers again.
+
 A gateway answers for a silent inverter with a target failure for every
 component, and the poll raises `InverterSilentError` for that too:
 
