@@ -131,8 +131,10 @@ _FAULT_LOG_ATTEMPTS = 3
 _ONLINE_GROUPS_REGISTER = 0x9022  # bit n set: group n answers the BMS
 # A gateway reports a silent device as a target failure.
 _SILENCES = (ModbusTimeoutError, GatewayTargetError)
-# Timeouts in a row that end a poll or a pack sweep; one is no proof.
-_SILENT_RUN = 2
+# Timeouts in a row that end a poll; a lossy link drops two.
+_SILENT_COMPONENTS = 4
+# Timeouts in a row that end a pack sweep; one is no proof.
+_SILENT_PACKS = 2
 # The inquiry word addresses groups and packs in four bits each.
 _ADDRESSABLE = 16
 
@@ -888,7 +890,7 @@ class SofarInverter(Device):
                 # A model's absent block times out on every poll.
                 if give_up and name in self._tuner.answered:
                     silent += 1
-                    if silent == _SILENT_RUN:
+                    if silent == _SILENT_COMPONENTS:
                         raise
                 report.failed[name] = err
             except ModbusError as err:
@@ -982,7 +984,7 @@ class SofarInverter(Device):
             if not online >> pack.group_nr & 1:
                 self._note_pack(pack, "its group is offline")
                 continue
-            if silent == _SILENT_RUN:
+            if silent == _SILENT_PACKS:
                 self._note_pack(pack, "the packs before it went unanswered")
                 continue
             try:

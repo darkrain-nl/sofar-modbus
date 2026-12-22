@@ -26,11 +26,15 @@ STATE_REGISTER = 0x0404
 GRID_REGISTER = 0x0484
 OFFGRID_REGISTER = 0x0504
 OFFGRID_THREE_PHASE_REGISTER = 0x050A
+PV_REGISTER = 0x0584
+BATTERY_TOTALS_REGISTER = 0x0667
 ENERGY_REGISTER = 0x0684
 METER_ENERGY_REGISTER = 0x0688
 RATING_REGISTER = 0x06ED
 SERIAL_REGISTER = 0x0445
 RTC_SYNC_REGISTER = 0x100A
+
+THREE_IN_A_ROW = (GRID_REGISTER, OFFGRID_REGISTER, OFFGRID_THREE_PHASE_REGISTER)
 
 
 def answer_with(
@@ -170,10 +174,10 @@ async def test_a_timeout_after_an_answer_stays_a_plain_timeout(
 async def test_a_link_that_hangs_mid_poll_is_silence(
     hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
 ) -> None:
-    """Two known components in a row time out, so the rest is not read."""
+    """Four known components in a row time out, so the rest is not read."""
     await hybrid.async_update()
-    mock_modbus_unit.fail_read(GRID_REGISTER, ModbusTimeoutError("stick hung"))
-    mock_modbus_unit.fail_read(OFFGRID_REGISTER, ModbusTimeoutError("stick hung"))
+    for address in (*THREE_IN_A_ROW, PV_REGISTER):
+        mock_modbus_unit.fail_read(address, ModbusTimeoutError("stick hung"))
     mock_modbus_unit.read_events.clear()
 
     with pytest.raises(InverterSilentError, match="stick hung"):
@@ -184,8 +188,24 @@ async def test_a_link_that_hangs_mid_poll_is_silence(
         0x0434,
         GRID_REGISTER,
         OFFGRID_REGISTER,
+        OFFGRID_THREE_PHASE_REGISTER,
+        PV_REGISTER,
     ]
     assert hybrid.connected
+
+
+async def test_a_lossy_link_keeps_the_poll(
+    hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
+) -> None:
+    """Three timeouts in a row are lost replies, not a hung link."""
+    await hybrid.async_update()
+    for address in THREE_IN_A_ROW:
+        mock_modbus_unit.fail_read(address, ModbusTimeoutError("reply lost"))
+
+    report = await hybrid.async_update_readings()
+
+    assert set(report.failed) == {"grid", "offgrid", "offgrid_three_phase"}
+    assert "pv_1_2" in report.updated
 
 
 async def test_blocks_that_never_answered_may_time_out_in_a_row(
@@ -207,18 +227,19 @@ async def test_an_answer_breaks_a_run_of_timeouts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await hybrid.async_update()
-    mock_modbus_unit.fail_read(GRID_REGISTER, ModbusTimeoutError("slow grid"))
+    for address in THREE_IN_A_ROW:
+        mock_modbus_unit.fail_read(address, ModbusTimeoutError("slow block"))
     fail_then(
         monkeypatch,
         mock_modbus_unit,
-        OFFGRID_THREE_PHASE_REGISTER,
+        BATTERY_TOTALS_REGISTER,
         ModbusTimeoutError("slow once"),
         None,
     )
 
     report = await hybrid.async_update_readings()
 
-    assert set(report.failed) == {"grid"}
+    assert set(report.failed) == {"grid", "offgrid", "offgrid_three_phase"}
 
 
 async def test_a_retry_does_not_take_its_failures_for_a_run(
@@ -226,14 +247,17 @@ async def test_a_retry_does_not_take_its_failures_for_a_run(
 ) -> None:
     """Failures apart in the poll sit side by side in its retry."""
     await hybrid.async_update()
-    mock_modbus_unit.fail_read(GRID_REGISTER, ModbusTimeoutError("slow grid"))
-    mock_modbus_unit.fail_read(
-        OFFGRID_THREE_PHASE_REGISTER, ModbusTimeoutError("slow offgrid")
-    )
+    for address in (*THREE_IN_A_ROW, BATTERY_TOTALS_REGISTER):
+        mock_modbus_unit.fail_read(address, ModbusTimeoutError("slow block"))
 
     report = await hybrid.async_update_readings()
 
-    assert set(report.failed) == {"grid", "offgrid_three_phase"}
+    assert set(report.failed) == {
+        "grid",
+        "offgrid",
+        "offgrid_three_phase",
+        "battery_totals",
+    }
 
 
 async def test_detection_on_an_open_link_raises_silence(
