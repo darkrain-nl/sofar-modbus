@@ -541,9 +541,10 @@ then two. Ten opens answered at once give a step back.
 `inverter.link_tuning` is what it asks of the link, which is worth putting in
 a diagnostics download.
 
-The gap is per unit, so it paces this inverter's own frames and no one else's.
-A line shared with another device cannot be quieted from here, only from
-whoever builds the connection.
+The gap holds before and after each of this inverter's requests, so a device
+sharing the connection waits for it too. Requests between two other devices
+keep their own pace, and a separate connection to the same line is not held
+back at all.
 
 ## Debug logging
 
