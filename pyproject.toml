@@ -18,7 +18,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 # Callers inject the unit; tmodbus is the backend tests run against.
-dependencies = ["modbus-connection[tmodbus]>=4.12.1"]
+dependencies = ["modbus-connection[tmodbus]>=4.12.3"]
 
 [project.urls]
 Homepage = "https://github.com/darkrain-nl/sofar-modbus"
