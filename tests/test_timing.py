@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from unittest.mock import patch
@@ -346,39 +345,18 @@ async def test_a_component_that_did_answer_going_quiet_is_crowding(
     assert tuner.tuning.spacing == SPACING_STEPS[0]
 
 
-async def test_the_budget_caps_how_wide_a_poll_may_get(
-    mock_modbus_unit: MockModbusUnit,
+async def test_a_crowded_line_climbs_to_the_widest_gap_and_stays(
+    tuned: tuple[SofarInverter, LinkTuner], mock_modbus_unit: MockModbusUnit
 ) -> None:
-    """Thirty reads at fifty milliseconds would cost more than the budget."""
-    mock_modbus_unit.holding.update(HOLDING)
-    timed = TimedUnit(mock_modbus_unit)
-    inverter = SofarInverter(timed, serial_number=HYBRID_SERIAL, read_pm=True)
-    tuner = LinkTuner(timed, budget=1.0)
-    tuner.observe(await inverter.async_update())
+    """The reads of a full hybrid poll must not hold any step back."""
+    inverter, tuner = tuned
+    await inverter.async_update()
+    gaps = []
+    for _ in range(CROWDED_POLLS * 4):
+        tuner.observe(_timed_out())
+        gaps.append(mock_modbus_unit.message_spacing)
 
-    for _ in range(3):
-        tuner.observe(_desynced())
-
-    # A second of budget over this many reads caps the gap under 30 ms, so
-    # the step the ladder would take next does not fit.
-    assert timed.reads > 33
-    assert tuner.tuning.spacing == 0.02
-
-
-async def test_a_wider_budget_lets_the_ladder_climb(
-    mock_modbus_unit: MockModbusUnit,
-) -> None:
-    """The same three desyncs, with room to answer them."""
-    mock_modbus_unit.holding.update(HOLDING)
-    timed = TimedUnit(mock_modbus_unit)
-    inverter = SofarInverter(timed, serial_number=HYBRID_SERIAL, read_pm=True)
-    tuner = LinkTuner(timed, budget=10.0)
-    tuner.observe(await inverter.async_update())
-
-    for _ in range(3):
-        tuner.observe(_desynced())
-
-    assert tuner.tuning.spacing == SPACING_STEPS[2]
+    assert gaps[CROWDED_POLLS - 1 :: CROWDED_POLLS] == [0.02, 0.03, 0.05, 0.05]
 
 
 async def test_a_quiet_line_gets_a_step_back(
@@ -723,25 +701,20 @@ async def test_narrowing_is_logged(
     assert narrowed == ["Narrowing the frame gap to 0.0 s after 40 quiet polls"]
 
 
-async def test_a_gap_the_budget_caps_is_logged(
-    mock_modbus_unit: MockModbusUnit, caplog: pytest.LogCaptureFixture
+async def test_the_widest_gap_is_logged_as_kept(
+    tuned: tuple[SofarInverter, LinkTuner], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A line that stays crowded at the cap is worth seeing in a log."""
-    mock_modbus_unit.holding.update(HOLDING)
-    timed = TimedUnit(mock_modbus_unit)
-    inverter = SofarInverter(timed, serial_number=HYBRID_SERIAL, read_pm=True)
-    tuner = LinkTuner(timed, budget=1.0)
-    tuner.observe(await inverter.async_update())
-    tuner.observe(_desynced())
+    """A line that stays crowded at the widest gap is worth a log line."""
+    inverter, tuner = tuned
+    await inverter.async_update()
+    for _ in SPACING_STEPS:
+        tuner.observe(_desynced())
     caplog.set_level(logging.DEBUG, logger="sofar_modbus")
     tuner.observe(_desynced())
 
-    (capped,) = _logged(caplog)
-    assert re.fullmatch(
-        r"Not widening the 0\.02 s frame gap \(a reply desynced\): "
-        r"the budget caps it at 0\.02\d s",
-        capped,
-    )
+    assert _logged(caplog) == [
+        "Not widening the 0.05 s frame gap (a reply desynced): it is the widest"
+    ]
 
 
 async def _fail_opens(

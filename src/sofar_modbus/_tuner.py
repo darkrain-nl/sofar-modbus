@@ -20,14 +20,11 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-SPACING_STEPS = (0.02, 0.03, 0.05, 0.1, 0.2)
-"""Gaps to try between this unit's own frames, narrowest first.
+SPACING_STEPS = (0.02, 0.03, 0.05)
+"""Gaps to try between frames, narrowest first.
 
-HA's YAML modbus spaces serial at 30 ms and TCP at 0; this spans both.
+The widest adds two seconds to a poll of forty reads.
 """
-
-BUDGET = 1.0
-"""Seconds of gap a poll may grow by, which caps how wide a step gets."""
 
 CROWDED_POLLS = 3
 """Polls carrying a crowded line before widening; a desync needs one."""
@@ -51,16 +48,13 @@ ANSWERED_OPENS = 10
 class LinkTuner:
     """Hold a link to the timing its own traffic says it needs."""
 
-    def __init__(self, unit: TimedUnit, *, budget: float = BUDGET) -> None:
+    def __init__(self, unit: TimedUnit) -> None:
         self._unit = unit
-        self._budget = budget
         self._spacing = 0.0
         self._crowded = 0
         self._quiet = 0
         self._required_quiet = QUIET_POLLS
         self._answered: set[str] = set()
-        self._reads = 0
-        self._reads_per_poll = 1
         self._delay = 0.0
         self._opens = 0
         self._failed_opens = 0
@@ -80,27 +74,17 @@ class LinkTuner:
 
     def observe(self, report: UpdateReport) -> None:
         """Take one poll's outcome in, between polls and nowhere else."""
-        self._count_reads()
         self._observe_spacing(report)
         self._observe_opening()
-        # A component has to have answered once for its silence to mean
-        # anything, so this trails the poll that is being judged.
+        # Last, so a first answer never makes its own poll look crowded.
         self._answered |= report.updated
 
     def observe_failure(self) -> None:
         """Take in a poll that raised rather than reporting.
 
-        It named no component, so only its reads and opens count.
+        It named no component, so only its opens count.
         """
-        self._count_reads()
         self._observe_opening()
-
-    def _count_reads(self) -> None:
-        """Take this poll's reads into the mark the gap's budget divides."""
-        polled, self._reads = self._unit.reads - self._reads, self._unit.reads
-        # A high-water mark: a poll carrying no reads of its own must not
-        # read as a cheap one and hand the budget out to a single wide gap.
-        self._reads_per_poll = max(self._reads_per_poll, polled)
 
     def _observe_spacing(self, report: UpdateReport) -> None:
         """Widen the gap for a line dropping frames, narrow it for a quiet one."""
@@ -131,16 +115,14 @@ class LinkTuner:
         )
 
     def _widen(self, why: str) -> None:
-        """Take the next gap the budget allows, and grow more patient."""
+        """Take the next wider gap, and grow more patient."""
         self._crowded = self._quiet = 0
-        cap = self._budget / self._reads_per_poll
-        wider = [gap for gap in SPACING_STEPS if self._spacing < gap <= cap]
+        wider = [gap for gap in SPACING_STEPS if gap > self._spacing]
         if not wider:
             _LOGGER.debug(
-                "Not widening the %s s frame gap (%s): the budget caps it at %.3f s",
+                "Not widening the %s s frame gap (%s): it is the widest",
                 self._spacing,
                 why,
-                cap,
             )
             return
         _LOGGER.debug("Widening the frame gap to %s s: %s", wider[0], why)

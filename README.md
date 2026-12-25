@@ -512,8 +512,7 @@ connect rather than on the link already open.
 
 `SofarInverter` paces its link from what its own polls tell it, with nothing
 for the caller to do. A poll that gives up and raises, because the link is
-down or nothing answered, counts too: its reads towards the gap's budget, and
-its opening requests towards the pause after connecting.
+down or nothing answered, still counts towards the pause after connecting.
 
 It tunes two things. The timeout is not one of them: the connection runs with
 the largest timeout any of its units asks for, and a unit that asks for
@@ -523,11 +522,10 @@ the link to it.
 **The gap between frames.** A device that cannot take requests back to back
 says so by answering the wrong exchange (`ModbusDesyncError`), by reporting
 itself busy, or by going quiet on a component that was answering a moment
-ago. A desync widens the gap at once, the other two after three polls, up to
-200 ms. Twenty quiet polls give a step back, and each widening doubles the
-patience before that is tried again. A one-second budget caps the whole thing:
-the gap is never wider than a second spread over the reads one poll makes, so
-a poll cannot outgrow its interval. Registers a model has never served are
+ago. A desync widens the gap at once, the other two after three polls, from
+20 to 30 to 50 ms. Twenty quiet polls give a step back, and each widening
+doubles the patience before that is tried again. At 50 ms a poll of forty
+reads takes two seconds longer. Registers a model has never served are
 exempt, since chasing an absent block would widen the gap forever.
 
 **The pause after the link opens.** Some devices are not ready to answer the
