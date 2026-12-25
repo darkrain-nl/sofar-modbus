@@ -6,8 +6,20 @@ import pytest
 from modbus_connection import IllegalDataAddressError, ModbusTimeoutError
 from modbus_connection.mock import MockModbusConnection, MockModbusUnit
 
-from sofar_modbus import InverterSilentError, SofarLegacyInverter
-from sofar_modbus.legacy import PvRunMode, identify
+from sofar_modbus import (
+    FAULTS_BY_ID,
+    FaultCategory,
+    InverterSilentError,
+    SofarLegacyInverter,
+)
+from sofar_modbus.legacy import (
+    LEGACY_FAULTS,
+    LEGACY_FAULTS_BY_ID,
+    LegacyFault1,
+    PvRunMode,
+    identify,
+)
+from sofar_modbus.legacy.pv import _REGISTER_FAULTS
 from sofar_modbus.variants import PV, X1, X3, InverterType
 
 from .conftest import drop_link_on_read
@@ -255,3 +267,64 @@ def test_unknown_and_storage_serials_are_unrecognized(
     for serial in ("SM1E1234", "SE1E1234", "WHAT"):
         inverter = SofarLegacyInverter(mock_modbus_unit, serial_number=serial)
         assert inverter.unrecognized
+
+
+def test_fault_table_is_complete() -> None:
+    # 51 assigned bits across 0x0001-0x0005; 0x0003 is reserved whole.
+    assert len(LEGACY_FAULTS) == 51
+    assert len({fault.id for fault in LEGACY_FAULTS}) == 51
+    assert len({fault.key for fault in LEGACY_FAULTS}) == 51
+    assert LEGACY_FAULTS_BY_ID == {fault.id: fault for fault in LEGACY_FAULTS}
+
+
+def test_each_fault_sits_on_the_bit_its_id_names() -> None:
+    # Bit n of fault word k is ID 16(k-1)+n+1.
+    mapped = {
+        fault.id: (int(register.__name__.removeprefix("LegacyFault")), value)
+        for register, bits in _REGISTER_FAULTS.items()
+        for value, fault in bits.items()
+    }
+    assert set(mapped) == set(LEGACY_FAULTS_BY_ID)
+    for fault_id, (word, value) in mapped.items():
+        assert value == 1 << (fault_id - 1 - 16 * (word - 1))
+
+
+def test_shared_keys_keep_the_modern_category() -> None:
+    modern = {fault.key: fault.category for fault in FAULTS_BY_ID.values()}
+    shared = [fault for fault in LEGACY_FAULTS if fault.key in modern]
+    assert len(shared) == 34
+    for fault in shared:
+        assert fault.category is modern[fault.key]
+
+
+def test_g1_ids_mean_other_faults_than_modern_ones() -> None:
+    assert LegacyFault1.ID012_LEAKAGE_CURRENT_FAULTS == 1 << 11
+    assert LEGACY_FAULTS_BY_ID[12].key == "leakage_current_faults"
+    assert FAULTS_BY_ID[12].key == "inverter_voltage_error"
+
+
+async def test_active_faults_decode_the_fault_words(ktlx_unit: MockModbusUnit) -> None:
+    ktlx_unit.holding[0x0001] = 0x0001 | 0x0040  # ID001, reserved ID007
+    ktlx_unit.holding[0x0002] = 0x2000  # ID030
+    ktlx_unit.holding[0x0003] = 0xFFFF  # reserved word
+    ktlx_unit.holding[0x0004] = 0x0080  # ID056
+    ktlx_unit.holding[0x0005] = 0x0080 | 0x1000  # reserved ID072, ID077
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    await inverter.async_update()
+
+    assert {(f.id, f.key, f.category) for f in inverter.pv.active_faults} == {
+        (1, "grid_over_voltage", FaultCategory.GRID),
+        (30, "pv_transient_software_overcurrent", FaultCategory.PV),
+        (56, "low_insulation_impedance", FaultCategory.INSULATION),
+        (77, "relay_permanent_failure", FaultCategory.INTERNAL),
+    }
+
+
+async def test_no_active_faults_before_a_poll_or_on_clean_words(
+    ktlx_unit: MockModbusUnit,
+) -> None:
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    assert inverter.pv.active_faults == frozenset()
+    await inverter.async_update()
+    assert inverter.pv.fault_1 == LegacyFault1(0)
+    assert inverter.pv.active_faults == frozenset()

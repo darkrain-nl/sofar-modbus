@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
-from modbus_connection.model import enum, gauge, integer, uint32
+from enum import IntFlag
 
+from modbus_connection.model import enum, flags, gauge, integer, uint32
+
+from ..faults import Fault
 from ..model import TornReadCorrectedComponent, corrected_total
 from ..variants import PV
-from .enums import PvRunMode
+from .enums import LegacyFault1, LegacyFault2, LegacyFault4, LegacyFault5, PvRunMode
+from .faults import LEGACY_FAULTS_BY_ID
+
+_FAULT_ENUMS: tuple[type[IntFlag], ...] = (
+    LegacyFault1,
+    LegacyFault2,
+    LegacyFault4,
+    LegacyFault5,
+)
+
+_REGISTER_FAULTS: dict[type[IntFlag], dict[int, Fault]] = {
+    register: {
+        member.value: LEGACY_FAULTS_BY_ID[int(name.removeprefix("ID").split("_", 1)[0])]
+        for name, member in register.__members__.items()
+    }
+    for register in _FAULT_ENUMS
+}
 
 
 class LegacyPv(TornReadCorrectedComponent):
@@ -15,11 +34,11 @@ class LegacyPv(TornReadCorrectedComponent):
     applies_to = PV
 
     run_mode = enum(0x0000, PvRunMode, signed=False)
-    fault_1 = integer(0x0001, signed=False)
-    fault_2 = integer(0x0002, signed=False)
-    fault_3 = integer(0x0003, signed=False)
-    fault_4 = integer(0x0004, signed=False)
-    fault_5 = integer(0x0005, signed=False)
+    fault_1 = flags(0x0001, LegacyFault1, signed=False)
+    fault_2 = flags(0x0002, LegacyFault2, signed=False)
+    fault_3 = integer(0x0003, signed=False)  # reserved, no bits assigned
+    fault_4 = flags(0x0004, LegacyFault4, signed=False)
+    fault_5 = flags(0x0005, LegacyFault5, signed=False)
     pv_voltage_1 = gauge(0x0006, 0.1, signed=False, unit="V")
     pv_current_1 = gauge(0x0007, 0.01, signed=False, unit="A")
     pv_voltage_2 = gauge(0x0008, 0.1, signed=False, unit="V")
@@ -58,3 +77,13 @@ class LegacyPv(TornReadCorrectedComponent):
         if self.pv_power_1 is None or self.pv_power_2 is None:
             return None
         return self.pv_power_1 + self.pv_power_2
+
+    @property
+    def active_faults(self) -> frozenset[Fault]:
+        """Every fault the inverter currently reports."""
+        return frozenset(
+            _REGISTER_FAULTS[type(value)][member.value]
+            for value in (self.fault_1, self.fault_2, self.fault_4, self.fault_5)
+            if value is not None
+            for member in value
+        )

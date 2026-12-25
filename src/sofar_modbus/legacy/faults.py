@@ -1,0 +1,62 @@
+"""G1 fault definitions, kept apart: the modern table reuses the IDs."""
+
+from __future__ import annotations
+
+from ..faults import Fault, FaultCategory
+
+LEGACY_FAULTS: tuple[Fault, ...] = (
+    Fault(1, "grid_over_voltage", FaultCategory.GRID),
+    Fault(2, "grid_undervoltage", FaultCategory.GRID),
+    Fault(3, "grid_overfrequency", FaultCategory.GRID),
+    Fault(4, "grid_underfrequency", FaultCategory.GRID),
+    Fault(5, "pv_undervoltage", FaultCategory.PV),
+    Fault(6, "grid_low_voltage_ride_through", FaultCategory.GRID),
+    Fault(9, "pv_overvoltage", FaultCategory.PV),
+    Fault(10, "pv_parallel_uneven_current", FaultCategory.PV),
+    Fault(11, "wrong_input_mode_setting", FaultCategory.PV),
+    Fault(12, "leakage_current_faults", FaultCategory.INSULATION),
+    Fault(13, "phase_sequence_fault", FaultCategory.GRID),
+    Fault(14, "pv_hardware_overcurrent", FaultCategory.PV),
+    Fault(15, "ac_output_hardware_overcurrent", FaultCategory.AC_OUTPUT),
+    Fault(16, "inverter_rms_current_protection", FaultCategory.AC_OUTPUT),
+    Fault(17, "grid_current_sampling_error", FaultCategory.INTERNAL),
+    Fault(18, "dci_sampling_error", FaultCategory.INTERNAL),
+    Fault(19, "grid_voltage_sampling_error", FaultCategory.INTERNAL),
+    Fault(20, "gfci_sampling_error", FaultCategory.INTERNAL),
+    Fault(21, "main_chip_error", FaultCategory.INTERNAL),
+    Fault(22, "auxiliary_power_error", FaultCategory.INTERNAL),
+    Fault(23, "busbar_zero_voltage", FaultCategory.DC_BUS),
+    Fault(24, "output_current_unbalance", FaultCategory.AC_OUTPUT),
+    Fault(25, "busbar_low_voltage", FaultCategory.DC_BUS),
+    Fault(26, "busbar_overvoltage", FaultCategory.DC_BUS),
+    Fault(27, "busbar_voltage_unbalance", FaultCategory.DC_BUS),
+    Fault(28, "dci_overcurrent_protection", FaultCategory.GRID),
+    Fault(29, "output_transient_current_protection", FaultCategory.AC_OUTPUT),
+    Fault(30, "pv_transient_software_overcurrent", FaultCategory.PV),
+    Fault(49, "net_voltage_consistency_error", FaultCategory.INTERNAL),
+    Fault(50, "grid_frequency_consistency_error", FaultCategory.INTERNAL),
+    Fault(51, "dci_consistency_error", FaultCategory.INTERNAL),
+    Fault(52, "leakage_current_consistency_error", FaultCategory.INTERNAL),
+    Fault(53, "spi_communication_error", FaultCategory.INTERNAL),
+    Fault(54, "sci_communication_error", FaultCategory.INTERNAL),
+    Fault(55, "relay_detection_failure", FaultCategory.INTERNAL),
+    Fault(56, "low_insulation_impedance", FaultCategory.INSULATION),
+    Fault(57, "inverter_over_temperature", FaultCategory.THERMAL),
+    Fault(58, "boost_over_temperature", FaultCategory.THERMAL),
+    Fault(59, "ambient_over_temperature", FaultCategory.THERMAL),
+    Fault(60, "grounding_error", FaultCategory.INSULATION),
+    Fault(65, "ac_hardware_overcurrent_fault", FaultCategory.AC_OUTPUT),
+    Fault(66, "bus_overvoltage_fault", FaultCategory.DC_BUS),
+    Fault(67, "ac_current_unbalance_fault", FaultCategory.AC_OUTPUT),
+    Fault(68, "pv_uneven_flow_fault", FaultCategory.PV),
+    Fault(69, "bus_unbalance_fault", FaultCategory.DC_BUS),
+    Fault(70, "output_transient_overcurrent_fault", FaultCategory.AC_OUTPUT),
+    Fault(71, "input_mode_setting_fault", FaultCategory.PV),
+    Fault(74, "input_overcurrent_fault", FaultCategory.PV),
+    Fault(75, "eeprom_write_error", FaultCategory.INTERNAL),
+    Fault(76, "eeprom_read_error", FaultCategory.INTERNAL),
+    Fault(77, "relay_permanent_failure", FaultCategory.INTERNAL),
+)
+
+
+LEGACY_FAULTS_BY_ID: dict[int, Fault] = {fault.id: fault for fault in LEGACY_FAULTS}

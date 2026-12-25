@@ -188,6 +188,12 @@ the register map defines, and `FAULTS_BY_ID` indexes it. A register that has
 not been read yet contributes nothing, so `active_faults` never reports a
 fault the inverter did not actually answer for.
 
+A `SofarLegacyInverter` decodes its own four fault words the same way, into
+`pv.active_faults`. The G1 protocol numbers its faults differently (its ID 12
+is a GFCI fault, the newer map's is an inverter voltage error), so those come
+from a separate table, `sofar_modbus.legacy.LEGACY_FAULTS`. Where a G1 fault
+means the same as a newer one it carries the same `key` and category.
+
 The bitmasks only say what is wrong right now, so a fault that clears between
 two polls never shows. The inverter also keeps a log of every fault it
 raised, and `fault_log.entries` holds its newest ten, newest first:
