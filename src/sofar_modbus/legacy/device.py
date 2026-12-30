@@ -6,6 +6,7 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Self
 
+from modbus_connection import GatewayTargetError, ModbusTimeoutError
 from modbus_connection.model import Device, Raw
 
 from ..device import _silent_on_open_link
@@ -102,6 +103,7 @@ class SofarLegacyInverter(Device):
         self.inverter_type = detected if inverter_type is None else inverter_type
         self.identity = LegacyIdentity(unit)
         self.pv = LegacyPv(unit)
+        self._last_poll_answered = False
 
     @classmethod
     async def async_detect(
@@ -139,10 +141,30 @@ class SofarLegacyInverter(Device):
         return frozenset(_READINGS)
 
     async def async_update(self) -> UpdateReport:
-        """Refresh everything, with the same contract as ``SofarInverter``."""
-        self.modbus_unit.set_message_spacing(MESSAGE_SPACING)
-        with _silent_on_open_link(self.modbus_unit, keep_gateway_error=False):
-            return await self.async_poll(_READINGS)
+        """Refresh everything, with the same contract as ``SofarInverter``.
+
+        A poll is one request, so one that goes unanswered right after an
+        answered poll is retried once rather than taking every reading down.
+        """
+        unit = self.modbus_unit
+        unit.set_message_spacing(MESSAGE_SPACING)
+        answered, self._last_poll_answered = self._last_poll_answered, False
+        with _silent_on_open_link(unit, keep_gateway_error=False):
+            try:
+                report = await self.async_poll(_READINGS)
+            except ModbusTimeoutError:
+                if not (answered and unit.connected):
+                    raise
+                report = UpdateReport()
+            # Only after an answer, so a sleeping inverter costs one retry.
+            if answered and not report.updated and unit.connected:
+                _LOGGER.debug("%s missed a poll, retrying", self.serial_number)
+                report = await self.async_poll(_READINGS)
+            # A gateway answers for a sleeping inverter with an error.
+            if isinstance(err := report.failed.get("pv"), GatewayTargetError):
+                raise err
+        self._last_poll_answered = bool(report.updated)
+        return report
 
     async def async_read_raw(
         self, names: Iterable[str] | None = None, *, redact_serial: bool = False

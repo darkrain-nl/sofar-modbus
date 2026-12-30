@@ -43,6 +43,12 @@ on. A G1 inverter misses a request that follows another device's reply too
 closely, and a poll of one request gives a tuner nothing to learn from. A
 detection that fails clears the gap again.
 
+A poll that gets no usable answer right after an answered one, whether the
+reply is lost, garbled or refused, is retried once while the link stays up,
+since one bad exchange would otherwise take every reading down. A poll that
+follows an unanswered one is not retried, so an inverter that has gone to
+sleep costs one extra timeout and no more.
+
 ### Telling the generations apart
 
 The two generations share serial prefixes, and an older inverter times out on

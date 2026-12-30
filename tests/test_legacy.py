@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from modbus_connection import IllegalDataAddressError, ModbusTimeoutError
+from modbus_connection import (
+    GatewayTargetError,
+    IllegalDataAddressError,
+    ModbusDesyncError,
+    ModbusProtocolError,
+    ModbusTimeoutError,
+)
 from modbus_connection.mock import MockModbusConnection, MockModbusUnit
 
 from sofar_modbus import (
@@ -293,6 +299,108 @@ async def test_a_silent_poll_says_so(ktlx_unit: MockModbusUnit) -> None:
         await inverter.async_update()
 
 
+def _miss_once(
+    monkeypatch: pytest.MonkeyPatch, unit: MockModbusUnit, error: Exception
+) -> None:
+    """Let the next read fail with ``error``, as one bad exchange does."""
+    read = unit.read_holding_registers
+    missed = False
+
+    async def miss_first(address: int, count: int) -> list[int]:
+        nonlocal missed
+        if not missed:
+            missed = True
+            await read(address, count)
+            raise error
+        return await read(address, count)
+
+    monkeypatch.setattr(unit, "read_holding_registers", miss_first)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModbusTimeoutError("no answer"),
+        ModbusProtocolError("bad CRC"),
+        GatewayTargetError(),
+    ],
+    ids=["lost", "garbled", "gateway"],
+)
+async def test_a_miss_after_an_answered_poll_is_retried(
+    ktlx_unit: MockModbusUnit, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    await inverter.async_update()
+    _miss_once(monkeypatch, ktlx_unit, error)
+    report = await inverter.async_update()
+    assert report.updated == {"pv"}
+    assert len(ktlx_unit.read_events) == 3
+
+
+async def test_a_reply_that_drops_the_link_is_not_retried(
+    mock_modbus_connection: MockModbusConnection,
+    ktlx_unit: MockModbusUnit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A desync closes the link; reconnecting is the caller's call."""
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    await inverter.async_update()
+    drop_link_on_read(monkeypatch, mock_modbus_connection, ktlx_unit)
+    ktlx_unit.fail_read(0x0000, ModbusDesyncError("another exchange"))
+    report = await inverter.async_update()
+    assert isinstance(report.failed["pv"], ModbusDesyncError)
+    assert len(ktlx_unit.read_events) == 2
+
+
+@pytest.mark.parametrize("answered_before", [False, True], ids=["cold", "after_answer"])
+async def test_a_gateway_error_that_stays_reads_as_asleep(
+    ktlx_unit: MockModbusUnit, answered_before: bool
+) -> None:
+    """Some gateways answer for a sleeping inverter instead of staying silent."""
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    if answered_before:
+        await inverter.async_update()
+    ktlx_unit.fail_requests(GatewayTargetError())
+    with pytest.raises(InverterSilentError):
+        await inverter.async_update()
+    assert len(ktlx_unit.read_events) == (3 if answered_before else 1)
+
+
+async def test_a_silent_first_poll_is_not_retried(ktlx_unit: MockModbusUnit) -> None:
+    """Until the inverter has answered, silence reads as asleep."""
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    ktlx_unit.fail_requests(ModbusTimeoutError("no answer"))
+    with pytest.raises(InverterSilentError):
+        await inverter.async_update()
+    assert len(ktlx_unit.read_events) == 1
+
+
+async def test_an_inverter_falling_asleep_costs_one_retry(
+    ktlx_unit: MockModbusUnit,
+) -> None:
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    await inverter.async_update()
+    ktlx_unit.fail_requests(ModbusTimeoutError("no answer"))
+    with pytest.raises(InverterSilentError):
+        await inverter.async_update()
+    assert len(ktlx_unit.read_events) == 3
+    with pytest.raises(InverterSilentError):
+        await inverter.async_update()
+    assert len(ktlx_unit.read_events) == 4
+
+
+async def test_a_refused_poll_does_not_earn_a_retry(
+    ktlx_unit: MockModbusUnit,
+) -> None:
+    inverter = SofarLegacyInverter(ktlx_unit, serial_number="SF4ES005L8E778")
+    ktlx_unit.fail_read(0x0000, IllegalDataAddressError())
+    await inverter.async_update()
+    ktlx_unit.fail_read(0x0000, ModbusTimeoutError("no answer"))
+    with pytest.raises(InverterSilentError):
+        await inverter.async_update()
+    assert len(ktlx_unit.read_events) == 2
+
+
 async def test_a_refused_poll_is_reported_not_raised(
     ktlx_unit: MockModbusUnit,
 ) -> None:
@@ -316,6 +424,8 @@ async def test_a_timeout_that_closes_the_link_stays_a_plain_timeout(
     with pytest.raises(ModbusTimeoutError) as caught:
         await inverter.async_update()
     assert type(caught.value) is ModbusTimeoutError
+    # A closed link is not retried; reconnecting is the caller's call.
+    assert len(ktlx_unit.read_events) == 2
 
 
 def test_unknown_and_storage_serials_are_unrecognized(
