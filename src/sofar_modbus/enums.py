@@ -623,7 +623,7 @@ class PowerControlFlags(IntFlag):
     """Power_Control (1105): which real-time control registers apply."""
 
     ACTIVE_POWER = 1 << 0
-    """Apply Active_Power_Export_Limit (1106); bits 1-4 aren't written yet."""
+    """Apply Active_Power_Export_Limit (1106); other bits are kept."""
 
 
 class SelfUseFlags(IntFlag):
