@@ -695,6 +695,24 @@ async def test_active_power_limit_writes_both_registers(
         await hybrid.active_power_control.async_write_active_power_limit(True, 101)
 
 
+@pytest.mark.parametrize(
+    ("before", "enabled", "after"),
+    [(0x0A, True, 0x0B), (0x0B, False, 0x0A), (0x0B, True, 0x0B), (0x0A, False, 0x0A)],
+)
+async def test_active_power_limit_keeps_the_reactive_power_bits(
+    hybrid: SofarInverter,
+    mock_modbus_unit: MockModbusUnit,
+    before: int,
+    enabled: bool,
+    after: int,
+) -> None:
+    """The bits are read fresh: a poll may predate another client's write."""
+    mock_modbus_unit.holding[0x1105] = before
+    await hybrid.active_power_control.async_write_active_power_limit(enabled, 30)
+    assert mock_modbus_unit.holding[0x1105] == after
+    assert mock_modbus_unit.holding[0x1106] == 300
+
+
 async def test_eps_control_writes_the_reserved_wait_time_as_zero(
     hybrid: SofarInverter, mock_modbus_unit: MockModbusUnit
 ) -> None:

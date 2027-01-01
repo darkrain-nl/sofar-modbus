@@ -86,16 +86,19 @@ class ActivePowerControl(SofarComponent):
     ) -> None:
         """Cap the inverter's own output at ``limit_pct`` % of rated power.
 
-        Disabling keeps 1106: the device ignores it while 1105 is unset.
+        The reactive power bits of 1105 stay as the device has them.
         """
         if not 0 <= limit_pct <= 100:
             raise ValueError(f"active power limit {limit_pct}% is outside 0-100")
+        [control] = await self._unit.read_holding_registers(
+            ActivePowerControl.power_control.address, 1
+        )
         await self._unit.write_registers(
             ActivePowerControl.power_control.address,
             [
-                int(
-                    PowerControlFlags.ACTIVE_POWER if enabled else PowerControlFlags(0)
-                ),
+                control | int(PowerControlFlags.ACTIVE_POWER)
+                if enabled
+                else control & ~int(PowerControlFlags.ACTIVE_POWER),
                 round(limit_pct * 10),
             ],
         )
